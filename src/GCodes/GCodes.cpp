@@ -1419,6 +1419,20 @@ void GCodes::CheckForDeferredPause(GCodeBuffer& gb) noexcept
 	}
 }
 
+#if HAS_SBC_INTERFACE
+// Tell the SBC that the print has been paused, so that it stops sending codes of the job and rewinds it to the pause position
+void GCodes::ReportPauseToSbc() noexcept
+{
+	// The SBC task keeps the file channels invalidated only while the pause is being reported, so it must see both at once
+	TaskCriticalSectionLocker lock;
+	FileGCode()->Invalidate();
+# if SUPPORT_ASYNC_MOVES
+	File2GCode()->Invalidate();
+# endif
+	reprap.GetSbcInterface().ReportPause();
+}
+#endif
+
 // Return true if we are printing from SD card and not pausing, paused or resuming
 // Called by the filament monitor code to see whether we need to activate the filament monitors, and from other places
 // TODO make this independent of PrintMonitor
@@ -3728,6 +3742,8 @@ void GCodes::AbortPrint(GCodeBuffer& gb) noexcept
 // pausing to paused is discarded with the rest of the aborted frames, leaving the machine stuck reporting "pausing" forever.
 // If this GCodeBuffer still holds such a frame while pauseState is pausing, commit the pause now so it settles to paused (resumable)
 // instead of hanging. The file-channel path in AbortPrint runs StopPrint afterwards, which resets to notPaused as before
+// In SBC mode the pause is reported as the frame would have done, if the abort discards that frame. The base frame survives the abort
+// and reports the pause itself, and the abort of a file channel ends the print
 void GCodes::PauseSequenceAborted(GCodeBuffer& gb) noexcept
 {
 	if (pauseState != PauseState::pausing)
@@ -3741,6 +3757,12 @@ void GCodes::PauseSequenceAborted(GCodeBuffer& gb) noexcept
 		if (state == GCodeState::pausing2 || state == GCodeState::eventPausing2 || state == GCodeState::filamentChangePause2)
 		{
 			pauseState = PauseState::paused;
+#if HAS_SBC_INTERFACE
+			if (reprap.UsingSbcInterface() && ms->GetPrevious() != nullptr && !gb.IsFileChannel())
+			{
+				ReportPauseToSbc();
+			}
+#endif
 			reprap.StateUpdated();
 			return;
 		}
