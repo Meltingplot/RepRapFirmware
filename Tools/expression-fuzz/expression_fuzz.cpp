@@ -877,6 +877,9 @@ namespace
 
 int main() { return RunTakeDropChecks(); }
 
+#elif defined(FUZZ_EXPRESSION_DIFF)
+// The differential test of ../expression-diff: one line of output per expression instead of the fuzz driver
+# include "../expression-diff/expression_diff.inc"
 #elif !defined(FUZZ_LIBFUZZER)
 # include "../sbc-packet-fuzz/fuzz_driver.inc"
 #endif

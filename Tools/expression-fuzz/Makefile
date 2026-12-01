@@ -9,6 +9,7 @@
 #   make check        run the seeds, and a short deterministic run in which every report must be one of findings/known.txt, and
 #                     make take-drop
 #   make take-drop    build/asan-take-drop-check: fixed cases of take() and drop() whose result allocation garbage-collects
+#   make build/expression-diff   the main of ../expression-diff (differential test against DSF's fake firmware), variant "diff"
 #   make findings     check that every input in findings/ still reports its finding
 #   make coverage     gcov line coverage of the real RRF files after the seeds and a deterministic run (RUNS=<n>, default 50000)
 #   make stack-table  regenerate board-stack-usage.tsv from the MB6HC firmware ELF (ELF=<path>; needs llvm-dwarfdump-18, llvm-nm-18)
@@ -190,6 +191,19 @@ build/asan/take_drop_check.o: expression_fuzz.cpp $(GEN) $(HEADERS) $(PACKET)/fu
 	$(CXX) $(BASEFLAGS) $(CXXFLAGS) $(ASANFLAGS) -DFUZZ_TAKE_DROP_CHECK $(INC) -c $< -o $@
 build/asan-take-drop-check: $(filter-out build/asan/expression_fuzz.o,$(OBJECTS_asan)) build/asan/take_drop_check.o
 	$(CXX) $(ASANFLAGS) $(LDWRAP) $^ -o $@
+
+# The objects of variant "diff" with the main of ../expression-diff instead of the fuzz driver: one line per expression, for the
+# differential test against the expression evaluator of DSF's fake firmware (../expression-diff/README.md). The variant has two flags
+# that bring the host closer to the board: -fsingle-precision-constant as in the board build (Makefiles/Duet3_MB6HC.mk:121), and
+# target_printf.h, which gives PRIu64 the "llu" of the board
+DIFFFLAGS := -fsingle-precision-constant -include ../expression-diff/target_printf.h
+$(eval $(call variant,diff,$(CXX),$(DIFFFLAGS)))
+build/diff/expression_diff.o: expression_fuzz.cpp ../expression-diff/expression_diff.inc ../expression-diff/target_printf.h $(GEN) $(HEADERS) \
+		$(PACKET)/fuzz_driver.inc
+	@mkdir -p build/diff
+	$(CXX) $(BASEFLAGS) $(CXXFLAGS) $(DIFFFLAGS) -DFUZZ_EXPRESSION_DIFF $(INC) -c $< -o $@
+build/expression-diff: $(filter-out build/diff/expression_fuzz.o,$(OBJECTS_diff)) build/diff/expression_diff.o
+	$(CXX) $(LDWRAP) $^ -o $@
 
 # Every run is bounded in memory: WSL has run out of memory before
 RUNENV := ASAN_OPTIONS=hard_rss_limit_mb=2048:allocator_may_return_null=1:detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1
