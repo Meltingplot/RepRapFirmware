@@ -15,11 +15,11 @@ Variable::Variable(const char *_ecv_array str, size_t strLen, ExpressionValue& p
 {
 	try
 	{
-		Assign(pVal);			// this may throw
-	}
-	catch (...)
+		Assign(pVal);					// this may throw
+	} catch (const GCodeException&)
 	{
-		name.Delete();			// the destructor isn't called if the constructor throws, so release the name here
+		name.Delete();
+		val.Release();
 		throw;
 	}
 }
