@@ -72,7 +72,7 @@ CHX first: MB6HC in SBC mode, with TOOL1LC, EXP1HCL and SZP expansion boards on 
 | `SbcInterface::FillBuffer` | main, SBC mode only | latent (no priority-1 peer in SBC mode); the first code of each channel | fixed by #77, replaced by upstream e520116e9 on 2026-11-25; the key went away |
 | `DDARing::ConfigureMovementQueue` (M595 P) | main | latent in SBC mode, real without SBC after `network->Activate` | fixed by #73 |
 | `Move::CreateLaserTask` (M452, M670, M571, scanning probe, feedforward) | main | latent in SBC mode | fixed by #74 |
-| `HeightController::Configure` (M951) | main | latent in SBC mode | fixed by #75 |
+| `HeightController::Configure` (M951) | main | latent in SBC mode | fixed by #75; the function went away when upstream 6de410fb9 removed height following on 2026-12-09 |
 | `CanInterface::SwitchToExpansionMode` (M954, CAN test mode) | main, CAN receiver | not used on a CHX main board | fixed by #76 |
 | `Move::AddLinearSegments` [basepri] | Move, CAN receiver in expansion mode | SAFE-PRIMED | upstream cdcd49333 |
 
