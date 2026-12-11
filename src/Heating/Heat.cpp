@@ -816,7 +816,7 @@ GCodeResult Heat::SetActiveOrStandby(int heater, const Tool *_ecv_null tool, boo
 	if (h.IsNotNull())
 	{
 		const GCodeResult rslt = h->SetActiveOrStandby(active, reply);
-		if (rslt == GCodeResult::ok && !active)
+		if (Succeeded(rslt) && !active)
 		{
 			lastStandbyTools[heater] = tool;
 		}
@@ -1430,7 +1430,7 @@ GCodeResult Heat::ConfigureHeater(const CanMessageGeneric& msg, const StringRef&
 
 		Heater *newHeater = new LocalHeater(heater);
 		const GCodeResult rslt = newHeater->ConfigurePortAndSensor(pinName.c_str(), freq, sensorNumber, ambientSensorNumber, reply);
-		if (rslt == GCodeResult::ok || rslt == GCodeResult::warning)
+		if (Succeeded(rslt))
 		{
 			heaters[heater] = newHeater;
 		}
@@ -1538,7 +1538,7 @@ GCodeResult Heat::ProcessM308(const CanMessageGeneric& msg, const StringRef& rep
 				}
 
 				const GCodeResult rslt = newSensor->Configure(parser, reply);
-				if (rslt == GCodeResult::ok || rslt == GCodeResult::warning)
+				if (Succeeded(rslt))
 				{
 					InsertSensor(newSensor);
 				}

@@ -121,7 +121,6 @@ Heap::lastSpaceBlock                                                  # HeapBloc
 Heat::heaters                                                         # Heater * []; SAFE-LOCKED: heatersLock; tick ISR safe (DeleteObject nulls first); since RRF #57 (K5) variables cannot keep copies
 Heat::lastStandbyTools                                                # Tool const * []; SAFE-NO-DEREF: only compared with a Tool pointer, never dereferenced
 Heat::sensorsRoot                                                     # TemperatureSensor * volatile; SAFE-LOCKED: sensorsLock for all walks; since RRF #57 (K5) variables cannot keep copies
-HeightController::heightControllerTask                                # Task *; SAFE-PERMANENT: created once by M951, never freed (SUPPORT_ASYNC_MOVES: MB6HC/MB6XD)
 HttpResponder::HttpSession::iface                                     # NetworkInterface const *; SAFE-PERMANENT: target permanent; but RemoveSession from MAIN and NETWORK can race on numSessions (see note)
 HttpResponder::KeyValueIndices::key                                   # char const *; SAFE-ONE-TASK: points into the same responder's clientMessage; NETWORK only
 HttpResponder::KeyValueIndices::value                                 # char const *; SAFE-ONE-TASK: points into the same responder's clientMessage; NETWORK only
@@ -158,7 +157,6 @@ MessageBox::next                                                      # MessageB
 MonoLcd::image                                                        # uint8_t *; SAFE-ORDER: set in ctor, freed with the Lcd; MAIN, plus SBC once in PrepareToLoadIap
 Move::DriverEnablePins                                                # Pin const *; SAFE-PERMANENT: set once in Init to a constexpr table (MB6XD only)
 Move::activeDMs                                                       # DriveMovement *; SAFE-PERMANENT: head of a list of Move::dms[] members, never freed; changed at step priority
-Move::heightController                                                # HeightController *; SAFE-PERMANENT: created once by M951, never freed (MB6HC/MB6XD)
 Move::kinematics                                                      # Kinematics *; SUSPECT: reseat-then-delete does not protect the SBC task, Main can run at an inherited priority (K22); expression readers hold ObjectModel::lifetimeLock since RRF #70, the SBC GetObjectModel walk and NETWORK rr_model do not (see census.md)
 Move::laserTask                                                       # Task *; SUSPECT: DeleteObject clears it before the delete (K12, fixed by RRF #62); the Move task and ISRs read it, above MAIN and SBC; the main task reads it in LowPowerOrStallPause (M911), below SBC (K24); a second emergency stop is K20 in census.md
 Move::phaseStepDMs                                                    # DriveMovement *; SAFE-PERMANENT: list of Move::dms[] members, never freed

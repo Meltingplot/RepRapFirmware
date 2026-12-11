@@ -15,11 +15,11 @@ Variable::Variable(const char *_ecv_array str, size_t strLen, ExpressionValue& p
 {
 	try
 	{
-		Assign(pVal);			// this may throw
-	}
-	catch (...)
+		Assign(pVal);					// this may throw
+	} catch (const GCodeException&)
 	{
-		name.Delete();			// the destructor isn't called if the constructor throws, so release the name here
+		name.Delete();
+		val.Release();
 		throw;
 	}
 }
@@ -81,7 +81,7 @@ void Variable::AssignIndexed(const ExpressionValue& ev, size_t numIndices, const
 // Convert a value to a form that a variable can keep after the object model has changed or deleted the item that the value came from.
 // Object model arrays are copied to the heap, strings and ports are replaced by heap strings, and the elements of heap arrays are converted in the same way,
 // because they may have come from the object model too, e.g. {heat.heaters[0], 1} or take(heat.heaters, 2).
-// Objects can't be copied, so they are rejected wherever they occur, e.g. heat.heaters.
+// Objects can't be copied, so they are rejected wherever they occur. Object model arrays whose elements are objects or arrays, e.g. heat.heaters, are rejected as upstream does.
 // Return true if the value was replaced.
 /*static*/ bool Variable::MakeStorable(ExpressionValue& ev) THROWS(GCodeException)
 {
@@ -158,11 +158,11 @@ void Variable::AssignIndexed(const ExpressionValue& ev, size_t numIndices, const
 		context.AddIndex(i);
 		ExpressionValue elemVal = entry->GetElement(ev.omVal, context);
 		context.RemoveIndex();
-		if (elemVal.GetType() == TypeCode::ObjectModelArray)
+		if (elemVal.GetType() == TypeCode::ObjectModel_tc || elemVal.GetType() == TypeCode::ObjectModelArray)
 		{
-			elemVal.param |= (uint32_t)i << 8;								// the inner array needs our index, as in ObjectModel::GetObjectValue
+			throw GCodeException("Cannot assign a value of type 'object' or 'object model array' to an array element");
 		}
-		(void)MakeStorable(elemVal);										// this may throw
+		(void)MakeStorable(elemVal);										// strings and ports
 		WriteLocker locker(Heap::heapLock);									// prevent other tasks modifying the heap
 		copy.ahVal.AssignElement(i, elemVal);
 	}

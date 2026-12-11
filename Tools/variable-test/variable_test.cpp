@@ -8,7 +8,8 @@
 // - an object, e.g. heat.heaters[0] (ExpressionValue(const ObjectModel *), Heat.cpp OBJECT_MODEL_ARRAY_VALUE(self->heaters[...])),
 //   which M950 H and M308 delete. Variable::Assign rejected a single object but copied an array of objects element by element.
 // - an object model array, e.g. the inner arrays of heat.bedHeaterMapping or move.kinematics.forwardMatrix, which point at the
-//   object that owns them (M669 deletes the kinematics in Move::SetKinematics)
+//   object that owns them (M669 deletes the kinematics in Move::SetKinematics). Upstream 96f5d2956 (issue #1340) rejects object
+//   model arrays whose elements are objects or arrays, so only arrays of values are copied
 // - a string of type CString, e.g. state.messageBox.message (MessageBox.cpp, self->message.c_str()), which M292 deletes, or
 //   move.extruders[].filament (Move.cpp GetFilamentName), which M701 overwrites in place
 // - a port, e.g. sensors.analog[0].port (SensorWithPort.cpp, self->port), which M308 deletes with the sensor
@@ -159,6 +160,7 @@ struct FakeSensor { IoPort port{"temp0"}; };			// SensorWithPort: IoPort port, r
 // Helpers
 
 static const char *const ObjectError = "Cannot assign a value of type 'object' to a variable";
+static const char *const ElementError = "Cannot assign a value of type 'object' or 'object model array' to an array element";	// upstream 96f5d2956
 
 static std::string Describe(const ExpressionValue& v) noexcept
 {
@@ -266,14 +268,14 @@ static void Run(const char *name, std::function<std::string()> test) noexcept
 	}
 }
 
-static std::string ExpectRejected(VariableSet& vars, const char *name, const ExpressionValue& ev) noexcept
+static std::string ExpectRejected(VariableSet& vars, const char *name, const ExpressionValue& ev, const char *expected = ObjectError) noexcept
 {
 	std::string error;
 	if (Insert(vars, name, ev, error))
 	{
 		return "accepted, the variable holds " + ValueOf(vars, name);
 	}
-	return (error == ObjectError) ? "" : "rejected with \"" + error + "\"";
+	return (error == expected) ? "" : "rejected with \"" + error + "\"";
 }
 
 int main()
@@ -289,7 +291,7 @@ int main()
 		heat.heaters[0] = &heater0;
 		heat.heaters[1] = &heater1;
 		VariableSet vars;
-		return ExpectRejected(vars, "h", ExpressionValue(&heat, 0, true));
+		return ExpectRejected(vars, "h", ExpressionValue(&heat, 0, true), ElementError);
 	});
 
 	Run("var h = heat.heaters with no heater configured is an array of nulls", [&]()
@@ -310,28 +312,21 @@ int main()
 		FakeHeat heat;
 		heat.slotHeaters[1][1] = &heater1;
 		VariableSet vars;
-		return ExpectRejected(vars, "m", ExpressionValue(&heat, 3, true));
+		return ExpectRejected(vars, "m", ExpressionValue(&heat, 3, true), ElementError);
 	});
 
-	Run("var m = heat.bedHeaterMapping copies the inner arrays (also after the owner is deleted)", [&]()
+	Run("var m = heat.bedHeaterMapping (2D object model array) is rejected and leaves no heap slot behind", [&]()
 	{
-		FakeHeat *heat = new FakeHeat;
+		FakeHeat heat;
 		VariableSet vars;
-		std::string error;
-		if (!Insert(vars, "m", ExpressionValue(heat, 1, true), error))
+		const size_t handlesBefore = Heap::handlesUsed;
+		const std::string why = ExpectRejected(vars, "m", ExpressionValue(&heat, 1, true), ElementError);
+		if (!why.empty())
 		{
-			delete heat;
-			return "rejected with \"" + error + "\"";
+			return why;
 		}
-		std::string v = ValueOf(vars, "m");						// Describe does not follow an object model array
-		heat->mapping[1][1] = 7;
-		delete heat;
-		if (v != "[[1], [2, 3]]")
-		{
-			return "holds " + v + " instead of [[1], [2, 3]]";
-		}
-		v = ValueOf(vars, "m");
-		return (v == "[[1], [2, 3]]") ? std::string() : "holds " + v + " after the change";
+		return (Heap::handlesUsed == handlesBefore) ? std::string()
+				: std::to_string(Heap::handlesUsed - handlesBefore) + " heap slots left behind by the partly built array";
 	});
 
 	Run("var t = tools[0].heaters (array of ints) is copied", [&]()
@@ -386,7 +381,7 @@ int main()
 		}
 		catch (const GCodeException& e)
 		{
-			if (strcmp(e.GetMessage(), ObjectError) != 0)
+			if (strcmp(e.GetMessage(), ElementError) != 0)
 			{
 				return "rejected with \"" + std::string(e.GetMessage()) + "\"";
 			}
@@ -451,7 +446,7 @@ int main()
 		heat.heaters[0] = &heater0;
 		VariableSet vars;
 		const size_t handlesBefore = Heap::handlesUsed;
-		const std::string why = ExpectRejected(vars, "h", ExpressionValue(&heat, 5, true));
+		const std::string why = ExpectRejected(vars, "h", ExpressionValue(&heat, 5, true), ElementError);
 		if (!why.empty())
 		{
 			return why;
