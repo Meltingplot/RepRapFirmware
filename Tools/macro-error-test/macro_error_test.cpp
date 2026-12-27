@@ -12,6 +12,7 @@
 // may still hold. The test plays the SBC task in the middle of the walk, and checks what each task does to the stack. Deleted levels keep
 // their memory until the end, so a level that is reached after its deletion is reported instead of being undefined behaviour.
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -134,10 +135,11 @@ class GCodeChannel
 {
 public:
 	typedef uint8_t RawType;
-	static constexpr RawType HTTP = 0, File = 2, Daemon = 9, NumValues = 15;
+	static constexpr RawType HTTP = 0, File = 2, SBC = 8, Daemon = 9, NumValues = 15;
 
 	GCodeChannel(size_t v) noexcept : value((RawType)v) { }
 	bool IsValid() const noexcept { return value < NumValues; }
+	bool operator==(RawType v) const noexcept { return value == v; }
 	RawType ToBaseType() const noexcept { return value; }
 	RawType RawValue() const noexcept { return value; }
 	const char *ToString() const noexcept { return (value == HTTP) ? "HTTP" : (value == Daemon) ? "Daemon" : "other"; }
@@ -192,7 +194,7 @@ public:
 	}
 
 	// What SbcInterface::InvalidateChannel calls besides the GB
-	void PauseSequenceAborted(GCodeBuffer&) noexcept { }
+	bool PauseSequenceAborted(GCodeBuffer&) noexcept { return false; }
 	void AbortStateMachine(GCodeBuffer&) noexcept { Log("AbortStateMachine"); }
 	void UnlockAll(GCodeBuffer&) noexcept { }
 
@@ -420,6 +422,7 @@ public:
 	// The buffer of every stand-in GB exists from the start, so FillBuffer never takes its first-code path (GCodeBuffer.h)
 	bool HasBuffer() const noexcept { return true; }
 	void AllocateBinaryBuffer() noexcept { }
+	void PutAndDecode(const char *) noexcept { }
 	void PutBinary(const uint32_t *, size_t, uint8_t) noexcept
 	{
 		Log("PutBinary");
@@ -501,6 +504,8 @@ public:
 	bool FillBuffer(GCodeBuffer &gb) noexcept;
 
 	DataTransfer transfer;
+	const char *_ecv_array _ecv_null disconnectScript = nullptr;		// M576 D, not set here
+	std::atomic<bool> disconnectScriptPending{false};
 	bool reportPause = false;
 	uint32_t whenAbortRecorded = 0;
 	uint32_t maxAbortApplyDelay = 0;

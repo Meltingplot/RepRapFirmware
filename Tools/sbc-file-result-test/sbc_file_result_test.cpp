@@ -267,6 +267,7 @@ public:
 	volatile bool isConnected = true;
 	std::atomic<bool> delaying{false};
 	bool printAborted = false;
+	std::atomic<bool> disconnectScriptPending{false};
 	bool sbcPacketRead = true;
 	volatile uint16_t rxPointer = 0, txPointer = 0, txEnd = 0;
 	volatile bool sendBufferUpdate = false;

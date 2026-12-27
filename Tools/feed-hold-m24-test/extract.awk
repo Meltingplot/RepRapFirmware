@@ -5,6 +5,9 @@
 #   awk -v part=scanner -f extract.awk src/GCodes/GCodeInput.cpp	RegularGCodeInput::CheckForUrgentCommand, to the "}" in column 1
 #   awk -v part=m24 -f extract.awk src/GCodes/GCodes2.cpp		the feed hold block of "case 24:" in GCodes::HandleMcode, from its
 #									"if (reprap.GetMove().IsFeedHoldActive())" to the "}" at the same indent
+#   awk -v part=requestEnum -f extract.awk src/GCodes/GCodes.h		enum class FeedHoldRequest, to "};"
+#   awk -v part=request -f extract.awk src/GCodes/GCodes3.cpp		GCodes::RequestFeedHoldAction, to the "}" in column 1
+#   awk -v part=spin -f extract.awk src/GCodes/GCodes.cpp		the switch of GCodes::Spin that carries out the request, to its "}"
 #
 # Give the file with an absolute path.
 
@@ -12,6 +15,9 @@
 
 part == "enum" && $0 == "enum class GCodeInputState" { inPart = 1; endPattern = "^};"; printf "#line %d \"%s\"\n", FNR, FILENAME }
 part == "scanner" && /^bool RegularGCodeInput::CheckForUrgentCommand\(char c\) noexcept/ { inPart = 1; endPattern = "^}"; printf "#line %d \"%s\"\n", FNR, FILENAME }
+part == "requestEnum" && $0 == "enum class FeedHoldRequest : uint8_t" { inPart = 1; endPattern = "^};"; printf "#line %d \"%s\"\n", FNR, FILENAME }
+part == "request" && $0 == "void GCodes::RequestFeedHoldAction(FeedHoldRequest request) noexcept" { inPart = 1; endPattern = "^}"; printf "#line %d \"%s\"\n", FNR, FILENAME }
+part == "spin" && $0 == "\tswitch (feedHoldRequest.exchange(FeedHoldRequest::none))" { inPart = 1; endPattern = "^\t}$"; printf "#line %d \"%s\"\n", FNR, FILENAME }
 
 # HandleMcode has two "case 24:" lines; the one in its main switch carries this comment
 part == "m24" && $0 == "\t\t\tcase 24: // Print/resume-printing the selected file" { afterCase = 1; next }

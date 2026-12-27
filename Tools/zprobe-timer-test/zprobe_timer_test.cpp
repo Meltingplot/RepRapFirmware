@@ -144,7 +144,7 @@ class GCodeBuffer
 public:
 	bool Seen(char c) noexcept { return (c == 'K') ? hasK : (c == 'S') ? !program.empty() : false; }
 	uint32_t GetLimitedUIValue(char, uint32_t) noexcept { return k; }
-	void GetUnsignedArray(uint32_t arr[], size_t& length, bool) noexcept
+	void GetLimitedUnsignedArray(char, uint32_t arr[], size_t& length, uint32_t, bool) noexcept
 	{
 		if (program.size() < length)
 		{

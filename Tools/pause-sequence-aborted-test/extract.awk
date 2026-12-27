@@ -9,7 +9,7 @@
 
 { sub(/\r$/, "") }		# the Windows checkout has CRLF line endings
 
-part == "aborted" && $0 == "void GCodes::PauseSequenceAborted(GCodeBuffer& gb) noexcept" { inPart = 1; printf "#line %d \"%s\"\n", FNR, FILENAME }
+part == "aborted" && $0 == "bool GCodes::PauseSequenceAborted(GCodeBuffer& gb) noexcept" { inPart = 1; printf "#line %d \"%s\"\n", FNR, FILENAME }
 part == "report" && $0 == "void GCodes::ReportPauseToSbc() noexcept" { inPart = 1; printf "#line %d \"%s\"\n", FNR, FILENAME }
 
 inPart {
