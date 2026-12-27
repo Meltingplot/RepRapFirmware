@@ -78,10 +78,7 @@ GCodeResult GCodes::ExecuteG30(GCodeBuffer& gb, const StringRef& reply) THROWS(G
 			{
 				// Just set the height error to the specified Z coordinate
 				reprap.GetMove().SetZBedProbePoint((size_t)g30ProbePointIndex, z, false, false);
-				if (g30SValue >= -1)
-				{
-					return reprap.GetMove().FinishedBedProbing(ms, g30SValue, reply);
-				}
+				return (g30SValue >= -1) ? reprap.GetMove().FinishedBedProbing(ms, g30SValue, reply) : GCodeResult::ok;
 			}
 			else
 			{
@@ -239,7 +236,7 @@ GCodeResult GCodes::DefineGrid(GCodeBuffer& gb, const StringRef &reply) THROWS(G
 				reply.copy("Z axis is not allowed for mesh leveling");
 				return GCodeResult::error;
 			}
-			else if (axesSeenCount > 2)
+			else if (axesSeenCount >= 2)							// counts the axes before this one, so this is a third axis
 			{
 				reply.copy("mesh leveling expects exactly two axes");
 				return GCodeResult::error;
@@ -296,11 +293,11 @@ GCodeResult GCodes::DefineGrid(GCodeBuffer& gb, const StringRef &reply) THROWS(G
 		{
 			// In the following, we multiply the spacing by 0.9999 to ensure that when we divide the axis range by the spacing, we get the correct number of points
 			// Otherwise, for some values we occasionally get one less point
-			if (spacings[0] >= 2.0 && axis0Values[1] > axis0Values[0])
+			if (numPoints[0] >= 2 && axis0Values[1] > axis0Values[0])
 			{
 				spacings[0] = (axis0Values[1] - axis0Values[0])/(numPoints[0] - 1) * 0.9999;
 			}
-			if (spacings[1] >= 2.0 && axis1Values[1] > axis1Values[0])
+			if (numPoints[1] >= 2 && axis1Values[1] > axis1Values[0])
 			{
 				spacings[1] = (axis1Values[1] - axis1Values[0])/(numPoints[1] - 1) * 0.9999;
 			}
@@ -1033,6 +1030,23 @@ void GCodes::CheckIfMoreTapsNeeded(GCodeBuffer& gb, const ZProbe& zp) noexcept
 	{
 		acceptReading = false;							// more taps needed
 	}
+}
+
+// Set the Z datum after probing and shift the height map to read zero at the probe point.
+// The new Z is set in machine coordinates, because the map shift changes how user coordinates map to machine coordinates.
+// If atTriggerHeight is true the head is where the probe triggered, which is taken to be the trigger height plus the G30 H correction.
+// Otherwise it is at the dive height and g30zHeightError, which includes the H correction, is taken off.
+void GCodes::SetZDatumFromProbe(MovementState& ms, const ZProbe& zp, bool atTriggerHeight) noexcept
+{
+	float machineCoords[MaxAxes];
+	memcpyf(machineCoords, ms.raw.coords, ARRAY_SIZE(machineCoords));
+	reprap.GetMove().AxisAndBedTransform(machineCoords, ms.currentTool, true);
+	reprap.GetMove().SetZeroHeightError(ms.raw.coords, &zp);
+	machineCoords[Z_AXIS] = atTriggerHeight ? zp.GetActiveModeTriggerHeight() + g30HValue : machineCoords[Z_AXIS] - g30zHeightError;
+	reprap.GetMove().InverseAxisAndBedTransform(machineCoords, ms.currentTool);
+	memcpyf(ms.raw.coords, machineCoords, ARRAY_SIZE(machineCoords));
+	ToolOffsetInverseTransform(ms);
+	ms.SetNewPositionOfOwnedAxes();
 }
 
 // End

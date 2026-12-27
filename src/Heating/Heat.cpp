@@ -549,8 +549,14 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 #if SUPPORT_CAN_EXPANSION
 		const CanAddress board = IoPort::RemoveBoardAddress(pinName.GetRef());
 #endif
-		if (StringEqualsIgnoreCase(pinName.c_str(), NoPinName))
+		if (IoPort::IsNoPinName(pinName.c_str()))
 		{
+			if (strchr(pinName.c_str(), '+') != nullptr)
+			{
+				reply.copy("First pin name must not be nil");
+				return GCodeResult::error;
+			}
+
 			// Setting the pin name to "nil" deletes the heater
 			WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);		// we are about to delete an object model object
 			WriteLocker lock(heatersLock);
@@ -568,11 +574,11 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 			(void)gb.TryGetIValue('B', ambientSensorNumber, dummy);
 		}
 
+		const PwmFrequency freq = gb.Seen('Q') ? min<PwmFrequency>(gb.GetPwmFrequency(), MaxHeaterPwmFrequency) : DefaultHeaterPwmFreq;
+
 		WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);			// we are about to delete an object model object
 		WriteLocker lock(heatersLock);
 		DeleteObject(heaters[heater]);
-
-		const PwmFrequency freq = (gb.Seen('Q')) ? min<PwmFrequency>(gb.GetPwmFrequency(), MaxHeaterPwmFrequency) : DefaultHeaterPwmFreq;
 
 #if SUPPORT_CAN_EXPANSION
 		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater);
@@ -840,6 +846,27 @@ void Heat::SwitchOff(int heater) noexcept
 	}
 }
 
+bool Heat::SwitchOffHeatersUsingSensors(SensorsBitmap sensors) noexcept
+{
+	bool switchedOff = false;
+	for (int heater = 0; heater < (int)MaxHeaters; heater++)
+	{
+		bool wasOn;
+		{
+			const auto h = FindHeater(heater);
+			wasOn = h.IsNotNull() && h->GetSensorNumber() >= 0 && sensors.IsBitSet((unsigned int)h->GetSensorNumber())
+					&& (h->GetStatus() == HeaterStatus::active || h->GetStatus() == HeaterStatus::standby || h->GetStatus() == HeaterStatus::tuning);
+		}
+
+		if (wasOn)
+		{
+			SwitchOff(heater);
+			switchedOff = true;
+		}
+	}
+	return switchedOff;
+}
+
 void Heat::SwitchOffAll(bool includingChamberAndBed) noexcept
 {
 	ReadLocker lock(heatersLock);
@@ -1061,7 +1088,8 @@ GCodeResult Heat::ConfigureSensor(GCodeBuffer& gb, const StringRef& reply) THROW
 	CanAddress boardAddress = CanId::NoAddress;
 #endif
 
-	if (gb.Seen('P'))
+	const bool seenPort = gb.Seen('P');
+	if (seenPort)
 	{
 		String<StringLength50> portName;
 		gb.GetReducedString(portName.GetRef());
@@ -1074,7 +1102,7 @@ GCodeResult Heat::ConfigureSensor(GCodeBuffer& gb, const StringRef& reply) THROW
 			return GCodeResult::error;
 		}
 #endif
-		if (portName.EqualsIgnoreCase(NoPinName))					// if deleting this sensor
+		if (IoPort::IsNoPinName(portName.c_str()))					// if deleting this sensor
 		{
 			WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);	// we are about to delete an object model object
 			WriteLocker lock(sensorsLock);
@@ -1130,28 +1158,53 @@ GCodeResult Heat::ConfigureSensor(GCodeBuffer& gb, const StringRef& reply) THROW
 	}
 
 	// Modifying or reporting on an existing sensor
-	const auto sensor = FindSensor(sensorNum);
-	if (sensor.IsNull())
+	bool changed = false;
+	GCodeResult rslt;
 	{
-		reply.printf("Sensor %u does not exist", sensorNum);
-		return GCodeResult::error;
-	}
+		const auto sensor = FindSensor(sensorNum);
+		if (sensor.IsNull())
+		{
+			reply.printf("Sensor %u does not exist", sensorNum);
+			return GCodeResult::error;
+		}
 
 #if SUPPORT_CAN_EXPANSION
-	const CanAddress existingBoardAddress = sensor->GetBoardAddress();
-	if (boardAddress == CanId::NoAddress)
-	{
-		boardAddress = existingBoardAddress;
-	}
-	else if (boardAddress != existingBoardAddress)
-	{
-		reply.copy("Sensor type parameter needed when moving a sensor to a different board");
-		return GCodeResult::error;
-	}
+		const CanAddress existingBoardAddress = sensor->GetBoardAddress();
+		if (boardAddress == CanId::NoAddress)
+		{
+			boardAddress = existingBoardAddress;
+		}
+		else if (boardAddress != existingBoardAddress)
+		{
+			reply.copy("Sensor type parameter needed when moving a sensor to a different board");
+			return GCodeResult::error;
+		}
 #endif
 
-	bool changed = false;
-	const GCodeResult rslt = sensor->Configure(gb, reply, changed);
+		try
+		{
+			rslt = sensor->Configure(gb, reply, changed);
+		}
+		catch (const GCodeException& e)
+		{
+			if (!seenPort)
+			{
+				throw;
+			}
+			e.GetMessage(reply, nullptr);						// HandleResult adds the command prefix
+			rslt = GCodeResult::error;
+		}
+	}
+
+	// A failed M308 that named a port may have left the sensor without one, so delete it rather than let it read a port it no longer owns
+	if (seenPort && !Succeeded(rslt))
+	{
+		WriteLocker lock(sensorsLock);
+		DeleteSensor(sensorNum);
+		reply.lcatf("Sensor %u has been deleted", sensorNum);
+		return rslt;
+	}
+
 	if (changed)
 	{
 		reprap.SensorsUpdated();
@@ -1518,7 +1571,8 @@ GCodeResult Heat::ProcessM308(const CanMessageGeneric& msg, const StringRef& rep
 		{
 			// Check for deleting the sensor by assigning a null port. Borrow the sensor type name string temporarily for this.
 			String<StringLength20> sensorTypeName;
-			if (parser.GetStringParam('P', sensorTypeName.GetRef()) && sensorTypeName.EqualsIgnoreCase(NoPinName))
+			const bool seenPort = parser.GetStringParam('P', sensorTypeName.GetRef());
+			if (seenPort && sensorTypeName.EqualsIgnoreCase(NoPinName))
 			{
 				WriteLocker lock(sensorsLock);
 				DeleteSensor(sensorNum);
@@ -1549,13 +1603,24 @@ GCodeResult Heat::ProcessM308(const CanMessageGeneric& msg, const StringRef& rep
 				return rslt;
 			}
 
-			const auto sensor = FindSensor(sensorNum);
-			if (sensor.IsNull())
+			GCodeResult rslt;
 			{
-				reply.printf("Sensor %u does not exist", sensorNum);
-				return GCodeResult::error;
+				const auto sensor = FindSensor(sensorNum);
+				if (sensor.IsNull())
+				{
+					reply.printf("Sensor %u does not exist", sensorNum);
+					return GCodeResult::error;
+				}
+				rslt = sensor->Configure(parser, reply);
 			}
-			return sensor->Configure(parser, reply);
+
+			// A failed M308 that named a port may have left the sensor without one, so delete it. The main board reports that
+			if (seenPort && !Succeeded(rslt))
+			{
+				WriteLocker lock(sensorsLock);
+				DeleteSensor(sensorNum);
+			}
+			return rslt;
 		}
 		else
 		{

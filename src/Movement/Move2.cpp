@@ -265,12 +265,7 @@ GCodeResult Move::ConfigurePressureAdvance(GCodeBuffer& gb, const StringRef& rep
 	{
 		PressureAdvanceParameters params;
 		size_t n = 2;
-		gb.GetFloatArray(params.k, n, false);						// we would call GetNonNegativeFloatArray here if it existed
-		if (params.k[0] < 0.0 || (n == 2 && params.k[1] < 0.0))
-		{
-			reply.copy("pressure advance values must be non-negative");
-			return GCodeResult::error;
-		}
+		gb.GetLimitedFloatArray('S', params.k, n, 0.0, FLT_MAX, false);
 
 		if (n > 1)
 		{
@@ -298,16 +293,10 @@ GCodeResult Move::ConfigurePressureAdvance(GCodeBuffer& gb, const StringRef& rep
 		{
 			uint32_t eDrive[MaxExtruders];
 			size_t eCount = MaxExtruders;
-			gb.GetUnsignedArray(eDrive, eCount, false);
+			gb.GetLimitedUnsignedArray('D', eDrive, eCount, reprap.GetGCodes().GetNumExtruders(), false);
 			for (size_t i = 0; i < eCount; i++)
 			{
 				const uint32_t extruder = eDrive[i];
-				if (extruder >= reprap.GetGCodes().GetNumExtruders())
-				{
-					reply.printf("Invalid extruder number '%" PRIu32 "'", extruder);
-					rslt = GCodeResult::error;
-					break;
-				}
 				GetExtruderShaperForExtruder(extruder).SetParameters(params);
 #if SUPPORT_CAN_EXPANSION
 				const DriverId did = GetExtruderDriver(extruder);
@@ -705,6 +694,7 @@ GCodeResult Move::ConfigureDriverBrakePort(GCodeBuffer& gb, const StringRef& rep
 	if (gb.Seen('C'))
 	{
 		seen = true;
+		EngageBrake(driver);							// a released pin keeps its last level
 		if (!brakePorts[driver].AssignPort(gb, reply, PinUsedBy::gpout, PinAccess::write0))
 		{
 			return GCodeResult::error;
@@ -713,6 +703,26 @@ GCodeResult Move::ConfigureDriverBrakePort(GCodeBuffer& gb, const StringRef& rep
 		brakePorts[driver].SetFrequency(BrakePwmFrequency);
 # endif
 		motorOffDelays[driver] = brakeOffDelays[driver] = DefaultDelayAfterBrakeOn;
+
+		// The new port starts with the brake engaged and enabling an already enabled motor does not release it
+		bool motorEnergised = false;
+		for (size_t axisOrExtruder = 0; axisOrExtruder < MaxAxesPlusExtruders; axisOrExtruder++)
+		{
+			if (driverState[axisOrExtruder] != DriverStatus::disabled)
+			{
+				IterateLocalDrivers(axisOrExtruder, [driver, &motorEnergised](uint8_t localDriver) noexcept -> void
+									{
+										if (localDriver == driver)
+										{
+											motorEnergised = true;
+										}
+									});
+			}
+		}
+		if (motorEnergised && !brakeOffTimers[driver].IsRunning())		// if the timer runs, Spin releases the brake when it expires
+		{
+			DisengageBrake(driver);
+		}
 	}
 
 	uint32_t val;
@@ -1173,7 +1183,10 @@ GCodeResult Move::ConfigureLocalDriverBasicParameters(GCodeBuffer& gb, const Str
 			reply.copy("bad timing parameter");
 			return GCodeResult::error;
 		}
-		SetDriverStepTiming(drive, timings);
+		if (SetDriverStepTiming(drive, timings, reply) != GCodeResult::ok)
+		{
+			return GCodeResult::error;
+		}
 	}
 
 #if HAS_SMART_DRIVERS
@@ -1804,7 +1817,10 @@ GCodeResult Move::EutProcessM569(const CanMessageGeneric& msg, const StringRef& 
 			reply.copy("bad timing parameter, expected 1 or 4 values");
 			return GCodeResult::error;
 		}
-		SetDriverStepTiming(drive, timings);
+		if (SetDriverStepTiming(drive, timings, reply) != GCodeResult::ok)
+		{
+			return GCodeResult::error;
+		}
 	}
 
 #if HAS_SMART_DRIVERS
@@ -2050,8 +2066,7 @@ GCodeResult Move::EutProcessM569Point7(const CanMessageGeneric& msg, const Strin
 		seen = true;
 		String<StringLength20> portName;
 		parser.GetStringParam('C', portName.GetRef());
-		//TODO use the following instead when we track the enable state of each driver individually
-		//if (!brakePorts[drive].AssignPort(portName.c_str(), reply, PinUsedBy::gpout, (driverDisabled[drive]) ? PinAccess::write0 : PinAccess::write1)) ...
+		EngageBrake(drive);								// a released pin keeps its last level
 		if (!brakePorts[drive].AssignPort(portName.c_str(), reply, PinUsedBy::gpout, PinAccess::write0))
 		{
 			return GCodeResult::error;
@@ -2059,6 +2074,10 @@ GCodeResult Move::EutProcessM569Point7(const CanMessageGeneric& msg, const Strin
 # if SUPPORT_BRAKE_PWM
 		brakePorts[drive].SetFrequency(BrakePwmFrequency);
 # endif
+		if (driverState[drive] != DriverStatus::disabled && !brakeOffTimers[drive].IsRunning())
+		{
+			DisengageBrake(drive);
+		}
 	}
 
 # if SUPPORT_BRAKE_PWM

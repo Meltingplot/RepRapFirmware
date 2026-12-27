@@ -47,7 +47,7 @@ constexpr unsigned int InitialDdaRingLength = 60;
 constexpr unsigned int AuxDdaRingLength = 5;
 const unsigned int InitialNumDms = (InitialDdaRingLength/2 * 4) + AuxDdaRingLength;
 
-#elif SAM4E || SAM4S || SAME5x
+#elif SAM4E || SAME5x
 
 constexpr unsigned int InitialDdaRingLength = 40;
 constexpr unsigned int AuxDdaRingLength = 3;
@@ -140,7 +140,7 @@ public:
 	uint32_t GetIdleTimeout() const noexcept { return idleTimeout; }
 	bool SetDriverMicrostepping(size_t driver, unsigned int microsteps, bool interpolate) noexcept;
 	bool SetDriversMicrostepping(size_t axisOrExtruder, unsigned int microsteps, bool interpolate, const StringRef& reply) noexcept;
-	void SetDriverStepTiming(size_t driver, const float microseconds[4]) noexcept;
+	GCodeResult SetDriverStepTiming(size_t driver, const float microseconds[4], const StringRef& reply) noexcept;
 	bool GetDriverStepTiming(size_t driver, float microseconds[4]) const noexcept;
 
 #if HAS_SMART_DRIVERS
@@ -575,7 +575,7 @@ private:
 	float tanXZ() const noexcept { return tangents[2]; }
 
 	void StepDrivers(uint32_t now) noexcept SPEED_CRITICAL;							// Take one step of the DDA, called by timer interrupt.
-	void PrepareForNextSteps(DriveMovement *stopDm, MovementFlags flags, uint32_t now) noexcept SPEED_CRITICAL;
+	void PrepareForNextSteps(DriveMovement *stopDm, uint32_t now) noexcept SPEED_CRITICAL;
 	void SimulateSteppingDrivers(Platform& p) noexcept;								// For debugging use
 	bool ScheduleNextStepInterrupt() noexcept SPEED_CRITICAL;						// Schedule the next interrupt, returning true if we can't because it is already due
 	bool StopAxisOrExtruder(bool executingMove, size_t logicalDrive, uint32_t when) noexcept;		// stop movement of a drive and recalculate the endpoint
@@ -584,6 +584,7 @@ private:
 	int32_t GetLastMoveStepsTaken(size_t drive) const noexcept;						// get the number of steps taken by the last move, if it was an isolated move
 #endif
 	bool StopAllDrivers(bool executingMove, uint32_t when) noexcept;				// cancel the current isolated move
+	bool StopDriversCheckingEndstops(bool executingMove, uint32_t when) noexcept;	// stop the drives of the move that an endstop or Z probe has terminated
 	void InsertDM(DriveMovement *dm) noexcept;										// insert a DM into the active list, keeping it in step time order
 	void SetDirection(size_t axisOrExtruder, bool direction) noexcept;				// set the direction of a driver, observing timing requirements
 

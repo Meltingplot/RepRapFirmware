@@ -60,9 +60,16 @@ bool FansManager::CheckFans(bool checkSensors) noexcept
 	bool thermostaticFanRunning = false;
 	for (Fan* fan : fans)
 	{
-		if (fan != nullptr && fan->Check(checkSensors))
+		if (fan != nullptr)
 		{
-			thermostaticFanRunning = true;
+			if (fan->Check(checkSensors))
+			{
+				thermostaticFanRunning = true;
+			}
+			if (checkSensors)
+			{
+				fan->CheckTacho();
+			}
 		}
 	}
 	return thermostaticFanRunning;
@@ -110,20 +117,23 @@ GCodeResult FansManager::ConfigureFanPort(GCodeBuffer& gb, const StringRef& repl
 	{
 		String<StringLength50> pinName;
 		gb.GetReducedString(pinName.GetRef());
+		const bool isNil = IoPort::IsNoPinName(pinName.c_str());
+		if (isNil && strchr(pinName.c_str(), '+') != nullptr)
+		{
+			reply.copy("First pin name must not be nil");
+			return GCodeResult::error;
+		}
 
 		WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);			// we are about to delete an object model object
 		WriteLocker lock(fansLock);
 		DeleteObject(fans[fanNum]);
-
-#if SUPPORT_CAN_EXPANSION
-		const CanAddress board = IoPort::RemoveBoardAddress(pinName.GetRef());
-#endif
-		if (StringEqualsIgnoreCase(pinName.c_str(), NoPinName))
+		if (isNil)
 		{
 			return GCodeResult::ok;				// just deleting an existing fan
 		}
 
 #if SUPPORT_CAN_EXPANSION
+		const CanAddress board = IoPort::RemoveBoardAddress(pinName.GetRef());
 		if (board != CanInterface::GetCanAddress())
 		{
 			auto *newFan = new RemoteFan(fanNum, board);
@@ -173,6 +183,20 @@ bool FansManager::ConfigureFan(unsigned int mcode, size_t fanNum, GCodeBuffer& g
 	}
 
 	return fan->Configure(mcode, fanNum, gb, reply, error);
+}
+
+// Set or report the tacho monitoring parameters of a fan
+GCodeResult FansManager::ConfigureTachoMonitor(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
+{
+	const uint32_t fanNum = gb.GetLimitedUIValue('P', MaxFans);
+	auto fan = FindFan(fanNum);
+	if (fan.IsNull())
+	{
+		reply.printf("Fan number %u not found", (unsigned int)fanNum);
+		return GCodeResult::error;
+	}
+
+	return fan->ConfigureTachoMonitor(gb, reply);
 }
 
 float FansManager::GetFanValue(size_t fanNum) const noexcept
@@ -323,6 +347,10 @@ GCodeResult FansManager::ConfigureFanPort(const CanMessageGeneric& msg, const St
 		Fan *oldFan = nullptr;
 		std::swap(oldFan, fans[fanNum]);
 		delete oldFan;
+		if (pinNames.EqualsIgnoreCase(NoPinName))
+		{
+			return GCodeResult::ok;
+		}
 
 		fans[fanNum] = CreateLocalFan(fanNum, pinNames.c_str(), freq, pulsesPerRev, reply);
 		return (fans[fanNum] == nullptr) ? GCodeResult::error : GCodeResult::ok;

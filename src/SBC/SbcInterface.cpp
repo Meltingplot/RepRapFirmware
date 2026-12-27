@@ -65,7 +65,7 @@ extern "C" [[noreturn]] void SBCTaskStart(void * pvParameters) noexcept
 SbcInterface::SbcInterface() noexcept : isConnected(false), numDisconnects(0), numTimeouts(0), numSbcTimeouts(0), lastTransferTime(0),
 	maxDelayBetweenTransfers(SbcTransferDelay), numMaxEvents(SbcEventsRequired),
 	burstModeWindow(SbcBurstModeWindow), burstModeDelay(SbcBurstModeDelay), burstModeStartTime(0),
-	delaying(false), numEvents(0), reportPause(false), reportPauseWritten(false), printAborted(false), sbcPacketRead(false), whenAbortRecorded(0), maxAbortApplyDelay(0),
+	delaying(false), numEvents(0), disconnectScript(nullptr), disconnectScriptPending(false), reportPause(false), reportPauseWritten(false), printAborted(false), sbcPacketRead(false), whenAbortRecorded(0), maxAbortApplyDelay(0),
 	numStalePackets(0), numAheadPackets(0), numGatedPackets(0), numRepeatedAborts(0), lastDropRequest(0), lastDropChannel(0), lastDrop(EpochDrop::none),
 	codeBuffer(nullptr), rxPointer(0), txPointer(0), txEnd(0), sendBufferUpdate(true),
 #if SUPPORTS_SBC_OVER_USB
@@ -1706,13 +1706,10 @@ void SbcInterface::ExchangeData() noexcept
 				// Handle file abort requests
 				if (gb->IsAbortRequested())
 				{
-					// The SBC attributes a single file abort to the first code it has buffered for this channel, so every queued
-					// reply must go out before it. Aborting all files is an error path, so that request is never held back
-					if (!gb->IsAbortAllRequested())
-					{
-						WriteQueuedCodeReplies();
-					}
-					if ((gb->IsAbortAllRequested() || gcodeReply.IsEmpty()) && transfer.WriteAbortFileRequest(channel, gb->IsAbortAllRequested(), gb->GetChannelTag()))
+					// The SBC attributes a single file abort to the first code it has buffered for this channel and cancels all of them when
+					// all files are aborted, so every queued reply must go out before it
+					WriteQueuedCodeReplies();
+					if (gcodeReply.IsEmpty() && transfer.WriteAbortFileRequest(channel, gb->IsAbortAllRequested(), gb->GetChannelTag()))
 					{
 						// DSF answers an abort of all files of its current epoch with InvalidateChannel. Until then the packets of the channel are dropped
 						if (gb->IsAbortAllRequested() && gb->GetChannelTag() != 0)
@@ -1744,6 +1741,11 @@ void SbcInterface::ExchangeData() noexcept
 								// Cannot send an empty code reply now, do it later
 								HandleGCodeReply(gb->GetResponseMessageType(), dummy);
 							}
+						}
+						if (gb->IsAbortAllRequested() && gb->LatestMachineState().lastCodeFromSbc && !gb->IsCompletelyIdle())
+						{
+							// The SBC drops all codes of this channel, so it does not expect a reply to the one that is still being executed, unless that carries its epoch
+							gb->MarkReplyVoid();
 						}
 						gb->FileAbortSent();
 						gb->Invalidate();
@@ -1811,11 +1813,14 @@ void SbcInterface::ExchangeData() noexcept
 	}
 
 	// Send pause notification on demand, but not while the abort of a print file channel is recorded, because DSF aborts the print for it.
-	// It carries the epoch of the File channel
-	if (reportPause && !fileAbortRecorded &&
-		transfer.WritePrintPaused(pauseFilePosition, pauseFilePosition2, pauseReason, reprap.GetGCodes().GetGCodeBuffer(GCodeChannel::File)->GetChannelTag()))
+	// The SBC cancels all codes of the job when it receives it, so every queued reply must go out before it. It carries the epoch of the File channel
+	if (reportPause && !fileAbortRecorded)
 	{
-		reportPause = false;
+		WriteQueuedCodeReplies();
+		if (gcodeReply.IsEmpty() && transfer.WritePrintPaused(pauseFilePosition, pauseFilePosition2, pauseReason, reprap.GetGCodes().GetGCodeBuffer(GCodeChannel::File)->GetChannelTag()))
+		{
+			reportPause = false;
+		}
 	}
 }
 
@@ -1949,6 +1954,9 @@ void SbcInterface::InvalidateResources() noexcept
 
 	// Turn off all the heaters
 	reprap.GetHeat().SwitchOffAll(true);
+
+	// The main task runs the disconnect script on the SBC channel, and only after it has applied the records above (see FillBuffer)
+	disconnectScriptPending = true;
 }
 
 // Record the abort of a channel: when the SBC aborts the channel (InvalidateChannel) and for every channel when the connection is lost
@@ -1991,9 +1999,13 @@ void SbcInterface::InvalidateChannel(GCodeBuffer& gb) noexcept
 
 	// Note that we do not call StopPrint here or set any other variables; DSF already does that
 	GCodes& gcodes = reprap.GetGCodes();
-	gcodes.PauseSequenceAborted(gb);								// don't get stuck in "pausing" if this abort tears down the pause sequence
+	const bool pauseCommitted = gcodes.PauseSequenceAborted(gb);	// don't get stuck in "pausing" if this abort tears down the pause sequence
 	gcodes.AbortStateMachine(gb);
 	gb.AbortFile(true);
+	if (pauseCommitted)
+	{
+		gcodes.UnlockAll(gb);										// the discarded frame would have released the movement locks it took for the pause, and resuming needs them
+	}
 	gb.FileAbortSent();												// DSF has aborted its files itself
 	gb.SetFailedMacroPending(false);								// AbortFile has popped a macro that failed on the SBC as well
 
@@ -2176,7 +2188,7 @@ void SbcInterface::Diagnostics(const StringRef& reply) noexcept
 #endif
 }
 
-GCodeResult SbcInterface::HandleM576(GCodeBuffer& gb, const StringRef& reply) noexcept
+GCodeResult SbcInterface::HandleM576(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
 {
 	if (gb.GetCommandFraction() == 1)
 	{
@@ -2202,6 +2214,32 @@ GCodeResult SbcInterface::HandleM576(GCodeBuffer& gb, const StringRef& reply) no
 		reply.copy("USB SBC mode not supported on this board");
 		return GCodeResult::error;
 #endif
+	}
+
+	if (gb.GetCommandFraction() == 2)
+	{
+		String<StringLength256> script;
+		bool seenScript = false;
+		gb.TryGetQuotedString('P', script.GetRef(), seenScript, true);
+		if (seenScript)
+		{
+			char *_ecv_array _ecv_null newScript = nullptr;
+			if (!script.IsEmpty())
+			{
+				newScript = new char[script.strlen() + 1];
+				strcpy(newScript, script.c_str());
+			}
+			ReplaceObject(disconnectScript, newScript);
+		}
+		else if (disconnectScript != nullptr)
+		{
+			reply.printf("SBC disconnect script \"%s\"", disconnectScript);
+		}
+		else
+		{
+			reply.copy("No SBC disconnect script set");
+		}
+		return GCodeResult::ok;
 	}
 
 	bool seen = false;
@@ -2274,6 +2312,13 @@ bool SbcInterface::FillBuffer(GCodeBuffer &gb) noexcept
 	{
 		// Don't process codes that are supposed to be suspended...
 		return false;
+	}
+
+	// The abort that InvalidateResources has recorded must be applied before the script starts
+	if (gb.GetChannel() == GCodeChannel::SBC && !gb.IsRecordPending() && disconnectScriptPending.exchange(false) && disconnectScript != nullptr)
+	{
+		gb.PutAndDecode(disconnectScript);
+		return true;
 	}
 
 	bool gotCommand = false, needBuffer = false;

@@ -53,25 +53,36 @@ DEFINE_GET_OBJECT_MODEL_TABLE(KeepoutZone)
 
 GCodeResult KeepoutZone::Configure(GCodeBuffer &gb, const StringRef &reply) THROWS(GCodeException)
 {
-	// See if any axes have been given
-	bool seenAxis = false;
+	// See if any axes have been given. Read them all before changing anything, so that an error leaves the zone as it was
+	AxesBitmap axesSeen;
+	float newCoords[MaxAxes][2];
 	const char *_ecv_array const axisNames = reprap.GetGCodes().GetAxisLetters();
-	const char *_ecv_array p = axisNames;
-	while (*p != 0)
+	for (const char *_ecv_array p = axisNames; *p != 0; p++)
 	{
 		if (gb.Seen(*p))
 		{
-			if (!seenAxis)
-			{
-				axesChecked.Clear();
-				seenAxis = true;
-			}
-			size_t numCoords = 2;
 			const size_t axisNumber = p - axisNames;
-			gb.GetFloatArray(coords[axisNumber], numCoords, false);
-			axesChecked.SetOrClearBit(axisNumber, coords[axisNumber][1] > coords[axisNumber][0]);
+			size_t numCoords = 2;
+			gb.GetFloatArray(newCoords[axisNumber], numCoords, false);
+			if (numCoords != 2)
+			{
+				reply.printf("expected min and max coordinates after '%c'", *p);
+				return GCodeResult::error;
+			}
+			axesSeen.SetBit(axisNumber);
 		}
-		++p;
+	}
+
+	const bool seenAxis = axesSeen.IsNonEmpty();
+	if (seenAxis)
+	{
+		axesChecked.Clear();
+		axesSeen.Iterate([this, &newCoords](unsigned int axis, unsigned int) noexcept -> void
+							{
+								coords[axis][0] = newCoords[axis][0];
+								coords[axis][1] = newCoords[axis][1];
+								axesChecked.SetOrClearBit(axis, newCoords[axis][1] > newCoords[axis][0]);
+							});
 	}
 
 	// See if enabled or disabled

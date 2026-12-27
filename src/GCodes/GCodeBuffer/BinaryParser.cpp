@@ -286,6 +286,10 @@ float BinaryParser::GetFValue() THROWS(GCodeException)
 	default:
 		throw ConstructParseException("expected number after '%c'", seenParameter->letter);
 	}
+	if (!std::isfinite(value))
+	{
+		throw ConstructParseException("value out of range");
+	}
 	seenParameter = nullptr;
 	seenParameterValue = nullptr;
 	return value;
@@ -302,12 +306,20 @@ int32_t BinaryParser::GetIValue() THROWS(GCodeException)
 	switch (seenParameter->type)
 	{
 	case DataType::Float:
+		if (!(seenParameter->floatValue >= (float)std::numeric_limits<int32_t>::min() && seenParameter->floatValue < (float)std::numeric_limits<int32_t>::max()))		// the maximum converts to 2^31, which does not fit. This form rejects NaN too
+		{
+			throw ConstructParseException("value out of range");
+		}
 		value = (int32_t)seenParameter->floatValue;
 		break;
 	case DataType::Int:
 		value = seenParameter->intValue;
 		break;
 	case DataType::UInt:
+		if (seenParameter->uintValue > (uint32_t)std::numeric_limits<int32_t>::max())
+		{
+			throw ConstructParseException("value out of range");
+		}
 		value = seenParameter->uintValue;
 		break;
 	case DataType::Expression:
@@ -339,6 +351,10 @@ uint32_t BinaryParser::GetUIValue() THROWS(GCodeException)
 		if (seenParameter->floatValue < 0.0)
 		{
 			throw ConstructParseException("expected non-negative integer after '%c'", seenParameter->letter);
+		}
+		if (!(seenParameter->floatValue < (float)std::numeric_limits<uint32_t>::max()))						// the maximum converts to 2^32, which does not fit. This form rejects NaN too
+		{
+			throw ConstructParseException("value out of range");
 		}
 		value = (uint32_t)seenParameter->floatValue;
 		break;
@@ -384,7 +400,7 @@ void BinaryParser::SetDriverIdFromFloat(DriverId& did, float fval) THROWS(GCodeE
 	fval *= 10.0;
 	const int32_t ival = lrintf(fval);
 #if SUPPORT_CAN_EXPANSION
-	if (ival >= 0 && fabsf(fval - (float)ival) <= 0.002)
+	if (ival >= 0 && ival / 10 <= (int32_t)CanId::MaxCanAddress && fabsf(fval - (float)ival) <= 0.002)
 	{
 		did.boardAddress = ival/10;
 		did.localDriver = ival % 10;
@@ -619,6 +635,13 @@ void BinaryParser::GetFloatArray(float arr[], size_t& length) THROWS(GCodeExcept
 	else
 	{
 		GetArray(arr, length);
+		for (size_t i = 0; i < length; i++)
+		{
+			if (!std::isfinite(arr[i]))
+			{
+				throw ConstructParseException("value out of range");
+			}
+		}
 	}
 }
 
@@ -902,13 +925,9 @@ template<typename T> void BinaryParser::GetArray(T arr[], size_t& length) THROWS
 		lastIndex = seenParameter->intValue - 1;
 		break;
 
-	case DataType::Null:
-		// The parameter letter was given without a value. Returning an empty array would make the caller act as if the parameter were absent
-		throw ConstructParseException("expected number after '%c'", seenParameter->letter);
-
 	default:
-		length = 0;
-		return;
+		// No value or a string. Returning an empty array would make the caller act as if the parameter were absent
+		throw ConstructParseException("expected number after '%c'", seenParameter->letter);
 	}
 
 	length = lastIndex + 1;

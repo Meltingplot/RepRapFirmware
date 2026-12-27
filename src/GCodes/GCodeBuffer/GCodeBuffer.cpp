@@ -536,11 +536,14 @@ bool GCodeBuffer::IsLaterThan(const GCodeBuffer& other) const noexcept
 	bool oursIsLater = false;
 	while (ourState != nullptr)
 	{
-		if (ourState->fpos > otherState->fpos)
+		// A state has no file position until its first command has been read, so a macro that has just been started counts as being at its beginning
+		const FilePosition ourPos = (ourState->fpos == noFilePosition) ? 0 : ourState->fpos;
+		const FilePosition otherPos = (otherState->fpos == noFilePosition) ? 0 : otherState->fpos;
+		if (ourPos > otherPos)
 		{
 			oursIsLater = true;
 		}
-		else if (ourState->fpos < otherState->fpos)
+		else if (ourPos < otherPos)
 		{
 			oursIsLater = false;
 		}
@@ -807,6 +810,38 @@ void GCodeBuffer::GetUnsignedArray(uint32_t arr[], size_t& length, bool doPad) T
 		while (length < maxLength)
 		{
 			arr[length++] = arr[0];
+		}
+	}
+}
+
+// Get a :-separated list of unsigned ints after a key letter, throw if any is outside limits
+void GCodeBuffer::GetLimitedUnsignedArray(char c, uint32_t arr[], size_t& length, uint32_t maxValuePlusOne, bool doPad) THROWS(GCodeException)
+{
+	MustSee(c);
+	GetUnsignedArray(arr, length, doPad);
+	for (size_t i = 0; i < length; i++)
+	{
+		if (arr[i] >= maxValuePlusOne)
+		{
+			throw GCodeException(this, -1, "parameter '%c' too high", (uint32_t)c);
+		}
+	}
+}
+
+// Get a :-separated list of floats after a key letter, throw if any is outside limits
+void GCodeBuffer::GetLimitedFloatArray(char c, float arr[], size_t& length, float minValue, float maxValue, bool doPad) THROWS(GCodeException)
+{
+	MustSee(c);
+	GetFloatArray(arr, length, doPad);
+	for (size_t i = 0; i < length; i++)
+	{
+		if (arr[i] < minValue)
+		{
+			throw GCodeException(this, -1, "parameter '%c' too low", (uint32_t)c);
+		}
+		if (arr[i] > maxValue)
+		{
+			throw GCodeException(this, -1, "parameter '%c' too high", (uint32_t)c);
 		}
 	}
 }
@@ -1479,6 +1514,15 @@ FilePosition GCodeBuffer::GetPrintingFilePosition(bool allowNoFilePos) const noe
 		}
 #endif
 	}
+
+#if HAS_SBC_INTERFACE
+	if (allowNoFilePos && IsBinary() && !IsDoingFileMacro() && IsCompletelyIdle())
+	{
+		// The binary parser still holds the position of the last command, which has been executed, and only the SBC knows where the next one starts.
+		// A pause that resumed from here would execute that command again. The position is not cleared when the command finishes because job.filePosition, M27 and the print progress still report it
+		return noFilePosition;
+	}
+#endif
 
 #if HAS_MASS_STORAGE || HAS_EMBEDDED_FILES || HAS_SBC_INTERFACE
 	const FilePosition pos = IsDoingFileMacro()

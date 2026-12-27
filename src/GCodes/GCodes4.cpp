@@ -585,16 +585,31 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 	case GCodeState::filamentChangePause2:
 		if (LockAllMovementSystemsAndWaitForStandstill(gb))
 		{
-			reply.printf((gb.GetState() == GCodeState::filamentChangePause2) ? "Printing paused for filament change at" : "Printing paused at");
-			for (size_t axis = 0; axis < numVisibleAxes; ++axis)
+			// The print may have been cancelled while the pause macro was running, e.g. by M25.1 S1 in pause.g. Then there is nothing left to pause
+			if (pauseState == PauseState::pausing)
 			{
-				reply.catf(" %c%.1f", axisLetters[axis], (double)ms.GetPauseRestorePoint().moveCoords[axis]);
-			}
-			platform.MessageF(LogWarn, "%s\n", reply.c_str());
-			pauseState = PauseState::paused;
-#if HAS_SBC_INTERFACE
-			reportPause = reprap.UsingSbcInterface();
+				reply.printf((gb.GetState() == GCodeState::filamentChangePause2) ? "Printing paused for filament change at" : "Printing paused at");
+				for (size_t axis = 0; axis < numVisibleAxes; ++axis)
+				{
+					float coord = ms.GetPauseRestorePoint().moveCoords[axis];
+#if SUPPORT_ASYNC_MOVES
+					// Our restore point was taken before the other motion systems had stopped, so only they know where their axes are
+					for (const MovementState& otherMs : moveStates)
+					{
+						if (otherMs.GetPauseRestorePoint().axesAndExtrudersOwned.IsBitSet(axis))
+						{
+							coord = otherMs.GetPauseRestorePoint().moveCoords[axis];
+						}
+					}
 #endif
+					reply.catf(" %c%.1f", axisLetters[axis], (double)coord);
+				}
+				platform.MessageF(LogWarn, "%s\n", reply.c_str());
+				pauseState = PauseState::paused;
+#if HAS_SBC_INTERFACE
+				reportPause = reprap.UsingSbcInterface();
+#endif
+			}
 			gb.SetState(GCodeState::normal);
 		}
 		break;
@@ -602,10 +617,13 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 	case GCodeState::eventPausing2:
 		if (LockAllMovementSystemsAndWaitForStandstill(gb))
 		{
-			pauseState = PauseState::paused;
+			if (pauseState == PauseState::pausing)							// see above
+			{
+				pauseState = PauseState::paused;
 #if HAS_SBC_INTERFACE
-			reportPause = reprap.UsingSbcInterface();
+				reportPause = reprap.UsingSbcInterface();
 #endif
+			}
 			gb.SetState(GCodeState::finishedProcessingEvent);
 		}
 		break;
@@ -634,23 +652,17 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 					}
 				}
 
+				// Allocate the axes that this motion system may restore. Another motion system may have moved them during the pause, and allocating them updates our user coordinates.
+				// That overwrites the coordinates of all axes, so it must be complete before we set any of them
+				AxesBitmap axesToRestore;
 				for (size_t axis = 0; axis < numVisibleAxes; ++axis)
 				{
 					// We may restore this axis if this motion system owned it when we paused, or no other one did and either this motion system owns it now or this is motion system 0 and the axis is free
-					if (   (   axesOwnedAtPause.IsBitSet(axis)
-							|| (!axesOwnedByOthersAtPause.IsBitSet(axis) && (tempMs.GetAxesAndExtrudersOwned().IsBitSet(axis) || (tempMs.GetNumber() == 0 && IsAxisFree(axis))))
-						   )
-						&& tempMs.currentUserPosition[axis] != tempMs.GetPauseRestorePoint().moveCoords[axis]
+					if (   axesOwnedAtPause.IsBitSet(axis)
+						|| (!axesOwnedByOthersAtPause.IsBitSet(axis) && (tempMs.GetAxesAndExtrudersOwned().IsBitSet(axis) || (tempMs.GetNumber() == 0 && IsAxisFree(axis))))
 					   )
 					{
-						// This motion system may restore the position of this axis
-						if (axis == Z_AXIS && state == GCodeState::resuming1)
-						{
-							zPendingRestore = true;								// restore Z next time
-							continue;
-						}
-
-						if (!tempMs.GetAxesAndExtrudersOwned().IsBitSet(axis))		// if we don't own the axis
+						if (!tempMs.GetAxesAndExtrudersOwned().IsBitSet(axis))
 						{
 							try
 							{
@@ -658,11 +670,23 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 							}
 							catch (const GCodeException& exc)
 							{
-								continue;											// we failed to allocate the axis - should not happen
+								continue;											// the motion system that ran resume.g still owns the axis
 							}
 						}
+						axesToRestore.SetBit(axis);
+					}
+				}
 
-						// AllocateAxes updates the user coordinates, so we need to set them up here not earlier
+				for (size_t axis = 0; axis < numVisibleAxes; axis++)
+				{
+					if (axesToRestore.IsBitSet(axis) && tempMs.currentUserPosition[axis] != tempMs.GetPauseRestorePoint().moveCoords[axis])
+					{
+						if (axis == Z_AXIS && state == GCodeState::resuming1)
+						{
+							zPendingRestore = true;								// restore Z next time
+							continue;
+						}
+
 						tempMs.currentUserPosition[axis] = tempMs.GetPauseRestorePoint().moveCoords[axis];
 						if (move.IsAxisLinear(axis))
 						{
@@ -990,6 +1014,8 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 						SetMoveBufferDefaults(ms);
 						if (!platform.GetEndstops().EnableZProbe(currentZProbeNumber) || !zp->SetProbing(true))
 						{
+							reprap.GetHeat().SuspendHeaters(false);
+							zp->SetProbing(false);
 							gb.LatestMachineState().SetError("failed to enable probe");
 							gb.SetState(GCodeState::checkError);
 							RetractZProbe(gb);
@@ -1352,7 +1378,8 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 		{
 			// Head has finished moving to the correct XY position and BLTouch has been deployed
 			lastProbedTime = millis();								// start the probe recovery timer
-			if (platform.GetZProbeOrDefault(currentZProbeNumber)->GetTurnHeatersOff())
+			const auto zp = platform.GetZProbeOrDefault(currentZProbeNumber);
+			if (zp->GetProbeType() != ZProbeType::none && zp->GetTurnHeatersOff())
 			{
 				reprap.GetHeat().SuspendHeaters(true);
 			}
@@ -1399,6 +1426,8 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 						SetMoveBufferDefaults(ms);
 						if (!platform.GetEndstops().EnableZProbe(currentZProbeNumber) || !zp->SetProbing(true))
 						{
+							reprap.GetHeat().SuspendHeaters(false);
+							zp->SetProbing(false);
 							gb.LatestMachineState().SetError("failed to enable probe");
 							gb.SetState(GCodeState::checkError);
 							RetractZProbe(gb);
@@ -1480,10 +1509,7 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 				if (tapsDone <= 1)
 				{
 					// Reset the Z axis origin according to the height error so that we can move back up to the dive height
-					ms.raw.coords[Z_AXIS] = zp->GetActiveModeTriggerHeight();
-					ToolOffsetInverseTransform(ms);
-					ms.SetNewPositionOfOwnedAxes();
-					move.SetZeroHeightError(ms.raw.coords, zp.Ptr());
+					SetZDatumFromProbe(ms, *zp, true);
 
 					g30zHeightErrorSum = g30zHeightError = 0.0;					// there is no longer any height error from this probe
 					SetAxisIsHomed(Z_AXIS);										// this is only correct if the Z axis is Cartesian-like, but other architectures must be homed before probing anyway
@@ -1508,6 +1534,10 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 			// Move back up to the dive height before we change anything, in particular before we adjust leadscrews
 			SetMoveBufferDefaults(ms);
 			ms.raw.coords[Z_AXIS] = zp->GetStartingHeight(acceptReading, g30zHeightError);
+			if (g30ProbePointIndex < 0)
+			{
+				ms.raw.coords[Z_AXIS] += g30HValue;					// plain G30 set the Z datum to the trigger height plus H, so measure the dive height from there
+			}
 			ms.raw.feedRate = zp->GetTravelSpeed();
 			ms.raw.linearAxesMentioned = true;
 			NewSingleSegmentMoveAvailable(ms);
@@ -1537,9 +1567,7 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 			else
 			{
 				// Setting the Z height with G30
-				ms.raw.coords[Z_AXIS] -= g30zHeightError;
-				ms.SetNewPositionOfOwnedAxes();
-				move.SetZeroHeightError(ms.raw.coords, zp.Ptr());
+				SetZDatumFromProbe(ms, *zp, false);
 			}
 			ToolOffsetInverseTransform(ms);							// the moves to the probe point and back up to the dive height didn't update the user coordinates
 			gb.AdvanceState();
@@ -1558,11 +1586,7 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 			{
 				// G30 with a silly Z value and S=1 is equivalent to G30 with no parameters in that it sets the current Z height
 				// This is useful because it adjusts the XY position to account for the probe offset.
-				ms.raw.coords[Z_AXIS] -= g30zHeightError;
-				ToolOffsetInverseTransform(ms);
-				ms.SetNewPositionOfOwnedAxes();
-				const auto zp = platform.GetZProbeOrDefault(currentZProbeNumber);
-				move.SetZeroHeightError(ms.raw.coords, zp.Ptr());
+				SetZDatumFromProbe(ms, *platform.GetZProbeOrDefault(currentZProbeNumber), false);
 			}
 			else if (g30SValue >= -1)
 			{
@@ -1629,7 +1653,7 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 		{
 			const auto zp = platform.GetEndstops().GetZProbe(straightProbeSettings.GetZProbeToUse());
 			lastProbedTime = millis();			// start the probe recovery timer
-			if (zp.IsNotNull() && zp->GetTurnHeatersOff())
+			if (zp.IsNotNull() && zp->GetProbeType() != ZProbeType::none && zp->GetTurnHeatersOff())
 			{
 				reprap.GetHeat().SuspendHeaters(true);
 			}
@@ -1678,6 +1702,8 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 					SetMoveBufferDefaults(ms);
 					if (!platform.GetEndstops().EnableZProbe(straightProbeSettings.GetZProbeToUse(), probingAway) || !zp->SetProbing(true))
 					{
+						reprap.GetHeat().SuspendHeaters(false);
+						zp->SetProbing(false);
 						gb.LatestMachineState().SetError("failed to enable probe");
 						gb.SetState(GCodeState::checkError);
 						RetractZProbe(gb);
@@ -1911,6 +1937,14 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 # if HAS_MASS_STORAGE || HAS_SBC_INTERFACE
 			SaveResumeInfo(true);											// create the resume file so that we can resume after power down
 # endif
+# if HAS_MASS_STORAGE
+#  if HAS_SBC_INTERFACE
+			if (!reprap.UsingSbcInterface())
+#  endif
+			{
+				RewindAfterEmergencyPause();
+			}
+# endif
 			platform.Message(LoggedGenericMessage, "Print auto-paused due to low voltage\n");
 			gb.SetState(GCodeState::normal);
 		}
@@ -2000,6 +2034,13 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 		gb.SetState(GCodeState::normal);
 		break;
 
+	case GCodeState::probingAborted:
+		if (WaitForEndstopOrProbingMoveToFinish(gb))		// a probing move may still be stopping, and the position must be read back after it
+		{
+			gb.SetState(GCodeState::normal);
+		}
+		break;
+
 	// Here when we need to execute the default action for an event because the macro file was not found, the the default action involves pausing the print.
 	// We have already sent an alert.
 	case GCodeState::processingEvent:
@@ -2058,53 +2099,71 @@ void GCodes::AbortStateMachine(GCodeBuffer& gb) noexcept
 {
 	for (GCodeMachineState *ms = &gb.LatestMachineState(); ms != nullptr; ms = ms->GetPrevious())
 	{
-		const GCodeState state = ms->GetState();
+		AbortMachineState(*ms, gb.GetActiveQueueNumber());
+	}
+}
 
-		switch (state)
+// Clean up the state machine side effects of one stack frame that is being aborted
+void GCodes::AbortMachineState(GCodeMachineState& machineState, MovementSystemNumber msNumber) noexcept
+{
+	const GCodeState state = machineState.GetState();
+	switch (state)
+	{
+	case GCodeState::normal:
+		break;
+
+	case GCodeState::homing1:
+	case GCodeState::homing2:
+		toBeHomed.Clear();
+		break;
+
+	case GCodeState::toolChange0:
+	case GCodeState::toolChange1:
+	case GCodeState::toolChange2:
+	case GCodeState::toolChangeComplete:
+	case GCodeState::m109ToolChange0:
+	case GCodeState::m109ToolChange1:
+	case GCodeState::m109ToolChange2:
+	case GCodeState::m109ToolChangeComplete:
+	case GCodeState::m109WaitForTemperature:
+		doingToolChange = false;
+		machineState.SetState(GCodeState::toolChangeComplete);		// end the tool change instead of running the remaining macros
+		break;
+
+	case GCodeState::flashing1:
+	case GCodeState::flashing2:
+		isFlashing = false;
+		break;
+
+	case GCodeState::processingEvent:
+	case GCodeState::finishedProcessingEvent:
+		Event::FinishedProcessing();
+		break;
+
+	default:
+		if (state >= GCodeState::firstProbingState && state <= GCodeState::lastProbingState)
 		{
-		case GCodeState::normal:
-			break;
+			doingManualBedProbe = false;
+			abortedProbeToDisarm[msNumber] = (int8_t)currentZProbeNumber;	// not all aborts stop the motion, and a probe disarmed during its probing move may let the nozzle run into the bed
+			machineState.SetState(GCodeState::probingAborted);		// the bottom frame survives the abort and would otherwise carry on probing
+		}
+		break;
+	}
+}
 
-		case GCodeState::homing1:
-		case GCodeState::homing2:
-			toBeHomed.Clear();
-			break;
-
-		case GCodeState::toolChange0:
-		case GCodeState::toolChange1:
-		case GCodeState::toolChange2:
-		case GCodeState::toolChangeComplete:
-		case GCodeState::m109ToolChange0:
-		case GCodeState::m109ToolChange1:
-		case GCodeState::m109ToolChange2:
-		case GCodeState::m109ToolChangeComplete:
-		case GCodeState::m109WaitForTemperature:
-			doingToolChange = false;
-			ms->SetState(GCodeState::toolChangeComplete);		// end the tool change instead of running the remaining macros
-			break;
-
-		case GCodeState::flashing1:
-		case GCodeState::flashing2:
-			isFlashing = false;
-			break;
-
-		case GCodeState::processingEvent:
-		case GCodeState::finishedProcessingEvent:
-			Event::FinishedProcessing();
-			break;
-
-		default:
-			if (state >= GCodeState::firstProbingState && state <= GCodeState::lastProbingState)
-			{
-				reprap.GetHeat().SuspendHeaters(false);
-				doingManualBedProbe = false;
-				const auto zp = platform.GetEndstops().GetZProbe(currentZProbeNumber);
-				if (zp.IsNotNull())
-				{
-					zp->SetProbing(false);
-				}
-			}
-			break;
+// Disarm the probe of an aborted probing command on this movement system and resume the heaters it suspended once its probing move has stopped.
+// A new probing command arms the probe only after waiting for standstill, so that wait calls this before it returns.
+// The ring is idle until the Move task has taken a move from the movement state, so segmentsLeft must be zero as well.
+void GCodes::CheckAbortedProbing(MovementSystemNumber msNumber) noexcept
+{
+	int8_t probeNumber = abortedProbeToDisarm[msNumber].load();
+	if (probeNumber >= 0 && moveStates[msNumber].segmentsLeft == 0 && reprap.GetMove().NoLiveMovement(msNumber) && abortedProbeToDisarm[msNumber].compare_exchange_strong(probeNumber, -1))
+	{
+		reprap.GetHeat().SuspendHeaters(false);
+		const auto zp = platform.GetEndstops().GetZProbe((size_t)probeNumber);
+		if (zp.IsNotNull())
+		{
+			zp->SetProbing(false);
 		}
 	}
 }

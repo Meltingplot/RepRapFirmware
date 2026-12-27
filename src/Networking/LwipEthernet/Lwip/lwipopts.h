@@ -68,6 +68,11 @@
 #define LWIP_NETIF_STATUS_CALLBACK	1
 
 /**
+ * LWIP_SINGLE_NETIF==1: use a single netif only, so netif_add() must not be called again while it is registered.
+ */
+#define LWIP_SINGLE_NETIF			1
+
+/**
  * LWIP_RAW==1: Enable application layer to hook into the IP layer itself.
  * Used to implement custom transport protocol (!= than Raw API).
  */
@@ -98,13 +103,10 @@
 # define LWIP_ALTCP_TLS          1
 # define LWIP_ALTCP_TLS_MBEDTLS  1
 # define ALTCP_MBEDTLS_AUTHMODE                 MBEDTLS_SSL_VERIFY_NONE       /* no client cert auth needed for web server */
-# define ALTCP_MBEDTLS_USE_SESSION_CACHE        1
 # define ALTCP_MBEDTLS_USE_SESSION_TICKETS      1
 # define ALTCP_MBEDTLS_SESSION_TICKET_CIPHER    MBEDTLS_CIPHER_AES_128_GCM    /* match our TLS cipher suite */
-# if defined(__SAME70Q20B__) || defined(__SAME70Q21B__) || defined(__SAMV71Q20B__) || defined(__SAMV71Q21B__)
-#  define ALTCP_MBEDTLS_SESSION_CACHE_SIZE  4
-# else
-#  define ALTCP_MBEDTLS_SESSION_CACHE_SIZE  2	// must match MBEDTLS_SSL_CACHE_DEFAULT_MAX_ENTRIES
+# if !(defined(__SAME70Q20B__) || defined(__SAME70Q21B__) || defined(__SAMV71Q20B__) || defined(__SAMV71Q21B__))
+#  define ALTCP_MBEDTLS_GROUPS              { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1, MBEDTLS_SSL_IANA_TLS_GROUP_NONE }	// P-256 is the only curve the PUKCC accelerates
 # endif
 #else
 # define LWIP_ALTCP              0
@@ -119,6 +121,10 @@
 #define CHECKSUM_CHECK_IP			0		// use hardware checking of incoming IP checksums
 #define CHECKSUM_CHECK_UDP			0		// use hardware checking of incoming UDP checksums
 #define CHECKSUM_CHECK_TCP			0		// use hardware checking of incoming TCP checksums
+
+#define CHECKSUM_GEN_IP				0		// use hardware generation of outgoing IP checksums
+#define CHECKSUM_GEN_UDP			0		// use hardware generation of outgoing UDP checksums
+#define CHECKSUM_GEN_TCP			0		// use hardware generation of outgoing TCP checksums
 
 #define LWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS	1
 #define lwip_htons(_x)			__builtin_bswap16(_x)
@@ -411,16 +417,19 @@ extern uint32_t random32(void) noexcept;
    ----------------------------------------
 */
 
+//#define LWIP_DEBUG
+
 /**
  * LWIP_STATS==1: Enable statistics collection in lwip_stats.
- */
-#define LWIP_STATS                        1
-
-
-/**
  * LWIP_STATS_DISPLAY==1: Compile in the statistics output functions.
+ * stats_display() prints nothing without LWIP_DEBUG, so there is no point collecting them then.
  */
-#define LWIP_STATS_DISPLAY                1
+#ifdef LWIP_DEBUG
+# define LWIP_STATS                       1
+# define LWIP_STATS_DISPLAY               1
+#else
+# define LWIP_STATS                       0
+#endif
 
 /**
  * LWIP_STATS_LARGE==1: Use 32 bits counter instead of 16.
@@ -438,9 +447,8 @@ extern uint32_t random32(void) noexcept;
 #define MEM_STATS                         1
 #define MEMP_STATS                        1
 #define SYS_STATS                         1
+#define ETHARP_STATS                      1
 #endif
-/* Left outside to avoid warning. */
-#define ETHARP_STATS                      LWIP_STATS
 
 /*
    ---------------------------------------
@@ -450,7 +458,6 @@ extern uint32_t random32(void) noexcept;
 
 #define LWIP_NOASSERT					0
 
-//#define LWIP_DEBUG
 #define LWIP_DBG_MIN_LEVEL              LWIP_DBG_LEVEL_ALL
 #define LWIP_DBG_TYPES_ON               LWIP_DBG_ON
 

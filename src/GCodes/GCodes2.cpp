@@ -729,6 +729,20 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 			// These commands are executed by all GCode processors, at least to start with
 			break;
 
+		case 25:
+		case 226:
+		case 600:
+		case 601:
+			// A pause commanded by the job file stops every input stream at that command, so wait here until the stream executing it has started or deferred the pause.
+			// A deferred pause holds that stream when it leaves the macro, so it never gets ahead of us and we would wait for ever if we went by its file position
+			if (pauseState == PauseState::notPaused && deferredPauseCommandPending == nullptr && (code != 25 || gb.GetCommandFraction() != 1) && !SyncStreamsForPause(gb))
+			{
+				return false;
+			}
+			gb.syncState = GCodeBuffer::SyncState::running;		// the pause may have ended our wait before the sync was complete
+			HandleReply(gb, GCodeResult::ok, "");
+			return true;
+
 		default:
 			// All remaining commands are executed by the primary processor only
 			HandleReply(gb, GCodeResult::ok, "");
@@ -796,7 +810,7 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 
 		GCodeResult result;
 		if (   gb.GetCommandFraction() > 0
-			&& code != 25 && code != 36 && code != 201 && code != 260 && code != 261 && code != 505
+			&& code != 25 && code != 36 && code != 106 && code != 201 && code != 260 && code != 261 && code != 505
 #if SUPPORT_SCANNING_PROBES
 			&& code != 558
 #endif
@@ -1005,16 +1019,10 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 					{
 						uint32_t eDrive[MaxExtruders];
 						size_t eCount = numExtruders;
-						gb.GetUnsignedArray(eDrive, eCount, false);
+						gb.GetLimitedUnsignedArray(extrudeLetter, eDrive, eCount, numExtruders, false);
 						for (size_t i = 0; i < eCount; i++)
 						{
 							seen = true;
-							if (eDrive[i] >= numExtruders)
-							{
-								reply.printf("Invalid extruder number specified: %" PRIu32, eDrive[i]);
-								result = GCodeResult::error;
-								break;
-							}
 							if (code == 17)
 							{
 								move.EnableDrivers(ExtruderToLogicalDrive(eDrive[i]), true);
@@ -1340,6 +1348,13 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 				{
 					if (gb.IsDoingFileMacro() && !gb.LatestMachineState().CanRestartMacro())
 					{
+#if SUPPORT_ASYNC_MOVES
+						// Forked input streams read ahead independently, so bring the other one to this command before deferring. It then meets the deferred pause when it leaves the macro
+						if (!gb.ExecutingAll() && !SyncStreamsForPause(gb))
+						{
+							return false;
+						}
+#endif
 						if (deferredPauseCommandPending == nullptr)	// filament change pause takes priority
 						{
 							deferredPauseCommandPending = (code == 600) ? "M600"
@@ -1388,6 +1403,18 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 						return false;
 					}
 				}
+#if SUPPORT_ASYNC_MOVES
+				else if (   !FileGCode()->ExecutingAll()
+						 && (   (FileGCode()->IsDoingFileMacro() && !FileGCode()->LatestMachineState().CanRestartMacro())
+							 || (File2GCode()->IsDoingFileMacro() && !File2GCode()->LatestMachineState().CanRestartMacro())
+							)
+						)
+				{
+					// The forked input streams are at different places in the file, so a pause deferred to the end of a macro would stop only one of them.
+					// Wait until neither is in a macro that cannot be restarted, then pause both where they are
+					return false;
+				}
+#endif
 				else if (FileGCode()->IsDoingFileMacro() && !FileGCode()->LatestMachineState().CanRestartMacro())
 				{
 					if (deferredPauseCommandPending == nullptr)		// filament change pause takes priority
@@ -1401,8 +1428,13 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 						reply.copy("Pausing is already pending");
 					}
 				}
-				else if (!DoAsynchronousPause(gb, PrintPausedReason::user, GCodeState::pausing1))
+				else if (DoAsynchronousPause(gb, PrintPausedReason::user, GCodeState::pausing1))
 				{
+					pauseChannelWaiting = nullptr;
+				}
+				else
+				{
+					pauseChannelWaiting = &gb;				// the job must not complete before we have got the movement locks
 					return false;
 				}
 				break;
@@ -1845,6 +1877,11 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 				break;
 
 			case 106: // Set/report fan values
+				if (gb.GetCommandFraction() == 1)
+				{
+					result = reprap.GetFansManager().ConfigureTachoMonitor(gb, reply);
+				}
+				else
 				{
 					bool seenFanNum = false;
 					uint32_t fanNum;
@@ -1947,7 +1984,7 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 				{
 					// Get the temperature to set
 					float temperature;
-					if (gb.Seen('R'))
+					if (code == 109 && gb.Seen('R'))
 					{
 						gb.LatestMachineState().waitWhileCooling = true;
 						temperature = gb.GetFValue();
@@ -2892,7 +2929,7 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 							// If the last move hasn't gone yet, update its feed rate if it is not a firmware retraction
 							if (ms.segmentsLeft != 0 && ms.raw.applyM220M221)
 							{
-								ms.raw.feedRate *= newSpeedFactor / ms.speedFactor;
+								ms.raw.feedRate *= ms.raw.inverseTimeMode ? ms.speedFactor / newSpeedFactor : newSpeedFactor / ms.speedFactor;	// in inverse time mode the feed rate is a duration
 							}
 							ms.speedFactor = newSpeedFactor;
 							reprap.MoveUpdated();
@@ -4998,6 +5035,11 @@ bool GCodes::HandleTcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 
 	if (gb.HasCommandNumber())
 	{
+		if (gb.GetCommandFraction() > 0)
+		{
+			HandleResult(gb, GCodeResult::warningNotSupported, reply, nullptr);
+			return true;
+		}
 		seen = true;
 		toolNum = gb.GetCommandNumber();
 	}
