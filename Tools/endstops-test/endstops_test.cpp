@@ -39,7 +39,7 @@
 #define SUPPORT_CAN_EXPANSION		1
 #define SUPPORT_SCANNING_PROBES		1						// SUPPORT_CAN_EXPANSION, src/Config/Pins.h
 constexpr size_t MaxZProbes = 8;							// CANlib src/Duet3Common.h
-constexpr size_t StringLength20 = 20;
+constexpr size_t StringLength20 = 20, StringLength100 = 100;
 
 #include "DeleteObject.inc"
 
@@ -83,6 +83,7 @@ template<size_t Len> class String
 public:
 	String() noexcept { data[0] = 0; }
 	StringRef GetRef() noexcept { return StringRef(data, sizeof(data)); }
+	const char *_ecv_array c_str() const noexcept { return data; }
 
 private:
 	char data[Len + 1];
@@ -178,6 +179,13 @@ namespace CanInterface
 
 namespace IoPort
 {
+	// As IoPort::IsNoPinName in src/Hardware/IoPorts.cpp for the pin names used here
+	bool IsNoPinName(const char *_ecv_array portNames) noexcept
+	{
+		const std::string s(portNames);
+		return s == "nil" || (s.size() > 4 && s.compare(s.size() - 4, 4, ".nil") == 0);
+	}
+
 	// As IoPort::RemoveBoardAddress in src/Hardware/IoPorts.cpp for the pin names used here: "21.io0.in" is on board 21
 	CanAddress RemoveBoardAddress(const StringRef& portName) noexcept
 	{
@@ -591,6 +599,15 @@ int main()
 						  Check(em.zProbes[0] == zp && zp->configureCalls == 1, "the existing probe was not configured"),
 						  Check(reprap.gcodes.lockCalls == 0, "M558 locked movement"),
 						  Check(em.activeEndstops == zp, "the executing probing move no longer checks the probe") });
+		});
+
+	Case("M558 with a type that needs a port refuses the pin name nil and keeps the existing probe",
+		[&](EndstopsManager& em) {
+			ZProbe *const old = em.zProbes[0] = new LocalZProbe(0);
+			GCodeBuffer gb("M558 K0 P8 C\"nil\""), gbRemote("M558 K0 P8 C\"21.nil\"");
+			const GCodeResult rslt = em.HandleM558(gb, reply), rsltRemote = em.HandleM558(gbRemote, reply);
+			return Join({ Check(rslt == GCodeResult::error && rsltRemote == GCodeResult::error, "M558 did not refuse nil"),
+						  Check(em.zProbes[0] == old && !IsDeleted(old), "the existing probe was deleted") });
 		});
 
 	Case("a probing move with the probe that M558 created stops when that probe triggers",

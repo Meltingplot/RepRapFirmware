@@ -134,6 +134,9 @@ public:
 	void GetFloatArray(float arr[], size_t& length, bool doPad) THROWS(GCodeException) SPEED_CRITICAL; // Get a colon-separated list of floats after a key letter
 	void GetIntArray(int32_t arr[], size_t& length, bool doPad) THROWS(GCodeException);		// Get a :-separated list of ints after a key letter
 	void GetUnsignedArray(uint32_t arr[], size_t& length, bool doPad) THROWS(GCodeException);	// Get a :-separated list of unsigned ints after a key letter
+	void GetLimitedUnsignedArray(char c, uint32_t arr[], size_t& length, uint32_t maxValuePlusOne, bool doPad) THROWS(GCodeException);	// Get a :-separated list of unsigned ints after a key letter, throw if any is outside limits
+	void GetLimitedFloatArray(char c, float arr[], size_t& length, float minValue, float maxValue, bool doPad) THROWS(GCodeException)	// Get a :-separated list of floats after a key letter, throw if any is outside limits
+		pre(minValue <= maxValue);
 	void GetDriverIdArray(DriverId arr[], size_t& length) THROWS(GCodeException);	// Get a :-separated list of drivers after a key letter
 	ExpressionValue GetExpression() THROWS(GCodeException);							// Get a general expression enclosed in { } after a key letter
 	bool GetStringOrUIValue(uint32_t& ival, const StringRef& str) THROWS(GCodeException);	// Get an unsigned integer or nonempty string after a key letter
@@ -524,11 +527,11 @@ inline void GCodeBuffer::AdvanceState() noexcept
 	machineState->AdvanceState();
 }
 
-// Return true if we can queue the current gcode command from this source. This is the case if a file is being executed.
+// Return true if we can queue the current gcode command from this source. This is the case if a file is being executed and this source has commanded motion since it last waited for it to stop.
 // We can't queue it if it contains an expression, because the expression value may change or refer to 'iterations'.
 inline bool GCodeBuffer::CanQueueCodes() const noexcept
 {
-	return machineState->DoingFile() && !ContainsExpression();
+	return machineState->DoingFile() && motionCommanded && !ContainsExpression();
 }
 
 inline bool GCodeBuffer::IsDoingFile() const noexcept

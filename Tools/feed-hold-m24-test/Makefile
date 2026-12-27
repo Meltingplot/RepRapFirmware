@@ -6,7 +6,7 @@
 #   make asan         the same with AddressSanitizer and UBSan, build/asan-feed-hold-m24-test
 #   make check        build both and run them
 #
-# GCODEINPUT_H, GCODEINPUT_CPP and GCODES2_CPP select the files under test, for example copies from before the fix.
+# GCODEINPUT_H, GCODEINPUT_CPP, GCODES_H, GCODES_CPP, GCODES2_CPP and GCODES3_CPP select the files under test, for example copies from before the fix.
 
 RRF ?= ../..
 SRC := $(RRF)/src
@@ -14,13 +14,16 @@ SRC := $(RRF)/src
 GCODEINPUT_H ?= $(SRC)/GCodes/GCodeInput.h
 GCODEINPUT_CPP ?= $(SRC)/GCodes/GCodeInput.cpp
 GCODES2_CPP ?= $(SRC)/GCodes/GCodes2.cpp
+GCODES_H ?= $(SRC)/GCodes/GCodes.h
+GCODES_CPP ?= $(SRC)/GCodes/GCodes.cpp
+GCODES3_CPP ?= $(SRC)/GCodes/GCodes3.cpp
 
 CXX ?= g++
 CXXFLAGS ?= -O1 -g
 BASEFLAGS := -std=gnu++17 -fno-rtti -Wall -Wextra -Wno-unused-parameter -Igen
 ASANFLAGS := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-GEN := gen/GCodeInputState.inc gen/CheckForUrgentCommand.inc gen/M24HoldBlock.inc
+GEN := gen/GCodeInputState.inc gen/CheckForUrgentCommand.inc gen/M24HoldBlock.inc gen/FeedHoldRequest.inc gen/RequestFeedHoldAction.inc gen/SpinFeedHoldRequest.inc
 EXTRACT = @mkdir -p gen && awk -v part=$(1) -f extract.awk $(abspath $<) > $@.tmp && mv $@.tmp $@
 
 .PHONY: all asan check clean
@@ -35,6 +38,15 @@ gen/CheckForUrgentCommand.inc: $(GCODEINPUT_CPP) extract.awk
 
 gen/M24HoldBlock.inc: $(GCODES2_CPP) extract.awk
 	$(call EXTRACT,m24)
+
+gen/FeedHoldRequest.inc: $(GCODES_H) extract.awk
+	$(call EXTRACT,requestEnum)
+
+gen/RequestFeedHoldAction.inc: $(GCODES3_CPP) extract.awk
+	$(call EXTRACT,request)
+
+gen/SpinFeedHoldRequest.inc: $(GCODES_CPP) extract.awk
+	$(call EXTRACT,spin)
 
 build/feed-hold-m24-test: feed_hold_m24_test.cpp $(GEN) Makefile
 	@mkdir -p build

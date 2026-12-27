@@ -77,6 +77,15 @@ enum class PauseState : uint8_t
 	cancelling
 };
 
+// What an input task has asked the Main task to do about a feed hold. There is one request at a time, because holding, releasing and aborting exclude each other
+enum class FeedHoldRequest : uint8_t
+{
+	none = 0,
+	hold,				// an urgent M25.1 was seen
+	stopAndAbort,		// an urgent M25.1 S1 was swallowed
+	release				// an urgent M24 was swallowed
+};
+
 struct M585Settings
 {
 	size_t axisNumber;			// the axis we are moving
@@ -113,7 +122,7 @@ public:
 	bool QueueFileToPrint(const char *_ecv_array fileName, const StringRef& reply) noexcept;	// Open a file of G Codes to run
 #endif
 	void AbortPrint(GCodeBuffer& gb) noexcept;									// Cancel any print in progress
-	void PauseSequenceAborted(GCodeBuffer& gb) noexcept;						// Settle pauseState to paused if a pause sequence is aborted before it commits
+	bool PauseSequenceAborted(GCodeBuffer& gb) noexcept;						// Settle pauseState to paused if a pause sequence is aborted before it commits
 	void AbortStateMachine(GCodeBuffer& gb) noexcept;							// Clean up state machine side effects before aborting
 	void HandleM114(GCodeBuffer& gb, const StringRef& s) const noexcept;		// Write where we are into a string
 	bool DoingFileMacro() const noexcept;										// Is a macro file being processed by any input channel?
@@ -151,7 +160,7 @@ public:
 
 	PauseState GetPauseState() const noexcept { return pauseState; }
 	bool IsFlashing() const noexcept { return isFlashing; }						// Is a new firmware binary going to be flashed?
-	void RequestStopAndAbort() noexcept { stopAndAbortRequested = true; }		// Ask the Main task to perform the M25.1 S1 stop-and-abort, called from input tasks
+	void RequestFeedHoldAction(FeedHoldRequest request) noexcept;				// Ask the Main task to hold, release or stop and abort, called from input tasks
 	bool IsFeedHoldTriggerActive() const noexcept { return feedHoldTriggerActive; }	// Is the input of a feed hold trigger still active? May be called from input tasks
 
 	bool IsFlashingPanelDue() const noexcept
@@ -349,6 +358,8 @@ public:
 private:
 	GCodes(const GCodes&) = delete;
 
+	static constexpr uint32_t AbortLockTimeout = 50;			// milliseconds an abort waits for a channel's lock, an emergency stop must never hang on one
+
 	// Resources that can be locked.
 	// To avoid deadlock, if you need multiple resources then you must lock them in increasing numerical order.
 	typedef uint32_t Resource;
@@ -507,16 +518,23 @@ private:
 	void GetHeldUserPosition(const MovementState& ms, float coords[MaxAxes]) const noexcept;	// Where the feed hold stopped this motion system, in user coordinates
 	void SaveHoldRestorePoints() noexcept;													// Once per feed hold, put the held position into the pause restore point unless a pause owns it
 	void DiscardJobReadAhead() noexcept;													// Drop what the job channels have read beyond the moves just discarded, as a pause does
+	void AbortMachineState(GCodeMachineState& machineState, MovementSystemNumber msNumber) noexcept;	// Clean up the state machine side effects of one stack frame that is being aborted
+	void CheckAbortedProbing(MovementSystemNumber msNumber) noexcept;						// Disarm the probe of an aborted probing command once its probing move has stopped
 	bool DoSynchronousPause(GCodeBuffer& gb, PrintPausedReason reason, GCodeState newState) noexcept;	// Pause the print due to a command in the file itself
 	bool DoAsynchronousPause(GCodeBuffer& gb, PrintPausedReason reason, GCodeState newState) noexcept;	// Pause the print returning true if successful, false if we can't yet
+	bool AbandonFileMacros(GCodeBuffer& gb) noexcept;										// Pop the file macros of a job file stream that is being paused, returning true if there were any
 	void CheckForDeferredPause(GCodeBuffer& gb) noexcept;									// Check if a pause is pending, action it if so
 #if HAS_SBC_INTERFACE
 	void ReportPauseToSbc() noexcept;														// Tell the SBC that the print has been paused
 #endif
+	bool YieldToWaitingPause(GCodeBuffer& gb) noexcept;										// At the end of the job file, let M25 from another channel have the movement locks if it is waiting for them
 	void ProcessEvent(GCodeBuffer& gb) noexcept;											// Start processing a new event
 
 #if HAS_VOLTAGE_MONITOR || HAS_SMART_DRIVERS
 	bool DoEmergencyPause() noexcept;														// Do an emergency pause following loss of power or a motor stall
+# if HAS_MASS_STORAGE || HAS_SBC_INTERFACE
+	void RewindAfterEmergencyPause() noexcept;												// Set the job files back to where an emergency pause interrupted them
+# endif
 #endif
 
 	// Bed probing
@@ -572,6 +590,7 @@ private:
 	void DeployZProbe(GCodeBuffer& gb) noexcept;
 	void RetractZProbe(GCodeBuffer& gb) noexcept;
 	void CheckIfMoreTapsNeeded(GCodeBuffer& gb, const ZProbe& zp) noexcept;		// Decide whether we have probed the current point sufficient times
+	void SetZDatumFromProbe(MovementState& ms, const ZProbe& zp, bool atTriggerHeight) noexcept;	// Set the Z datum from the probe result and zero the height map at the probe point
 
 	void AppendAxes(const StringRef& reply, AxesBitmap axes) const noexcept;	// Append a list of axes to a string
 
@@ -602,7 +621,9 @@ private:
 	void AllocateAxesDirectFromLetters(const GCodeBuffer& gb, MovementState& ms, ParameterLettersBitmap axLetters) THROWS(GCodeException);		// allocate axes by letter for a special move
 	void AllocateLogicalDrivesFromLetters(const GCodeBuffer& gb, MovementState& ms, ParameterLettersBitmap axLetters) THROWS(GCodeException);	// allocate drivers by letter for a raw motor move
 	bool IsAxisFree(unsigned int axis) const noexcept;														// test whether an axis is unowned
-	bool DoSync(GCodeBuffer& gb) noexcept;																	// sync with the other stream returning true if done, false if we need to wait for it
+	void SetPauseCoordinatesOfAxesNotOwned(MovementState& ms) noexcept;										// make the pause restore point hold the actual positions of the axes that the motion system does not own
+	bool SyncStreamsForPause(GCodeBuffer& gb) noexcept;													// sync the forked input streams at a pause command in the job file returning true if done
+	bool DoSync(GCodeBuffer& gb) noexcept;																// sync with the other stream returning true if done, false if we need to wait for it
 	bool SyncWith(GCodeBuffer& thisGb, const GCodeBuffer& otherGb) noexcept;								// synchronise motion systems
 #endif
 
@@ -680,6 +701,10 @@ private:
 	bool active;								// Live and running?
 	bool stopped;								// set after emergency stop has been executed
 	const char *_ecv_array null deferredPauseCommandPending;
+	const GCodeBuffer *_ecv_null pauseChannelWaiting;	// the channel other than the job file whose M25 is waiting for the movement locks
+#if SUPPORT_ASYNC_MOVES
+	const GCodeBuffer *_ecv_null deferredPauseStreamWaiting;	// the forked input stream that already has the deferred pause command while the other one is still in its macro
+#endif
 	PauseState pauseState;						// whether the machine is running normally or is pausing, paused or resuming
 	bool runningConfigFile;						// We are running config.g during the startup process
 	bool doingToolChange;						// We are running tool change macros
@@ -747,6 +772,7 @@ private:
 	int8_t tapsDone;							// how many times we tapped the current point at the slow speed
 	bool acceptReading;							// true if we are going to accept the reading of the previous tap
 	uint8_t currentZProbeNumber;				// which Z probe a G29 or G30 command is using
+	std::atomic<int8_t> abortedProbeToDisarm[NumMovementSystems];	// per movement system, the probe an aborted probing command left armed until its probing move has stopped, or -1
 #if SUPPORT_PROBE_POINTS_FILE
 	bool probePointsFileLoaded;					// true if we loaded a probe point file since we last cleared the grid
 #endif
@@ -766,7 +792,7 @@ private:
 	// Firmware update
 	Bitmap<uint8_t> firmwareUpdateModuleMap;	// Bitmap of firmware modules to be updated
 	bool isFlashing;							// Is a new firmware binary going to be flashed?
-	std::atomic<bool> stopAndAbortRequested = false;	// Set by an input task when it swallowed an urgent M25.1 S1 that the Main task must carry out
+	std::atomic<FeedHoldRequest> feedHoldRequest = FeedHoldRequest::none;	// Set by an input task when it swallowed an urgent command that the Main task must carry out
 	std::atomic<bool> feedHoldTriggerActive = false;	// Set by CheckTriggers while the level of a feed hold trigger is active, read by input tasks
 	bool holdRestorePointSaved = false;			// True once the current feed hold has been offered to the pause restore point
 #if SUPPORT_PANELDUE_FLASH
@@ -795,6 +821,9 @@ private:
 #if SUPPORT_ASYNC_MOVES
 	CollisionAvoider collisionChecker;			// currently we support just one collision avoider
 	MovementSystemNumber pausedMovementSystemNumber;
+#endif
+#if (HAS_MASS_STORAGE || HAS_SBC_INTERFACE) && (HAS_VOLTAGE_MONITOR || HAS_SMART_DRIVERS)
+	FilePosition emergencyRestartPositions[NumMovementSystems];	// where each job file stream has to carry on after an emergency pause
 #endif
 #if SUPPORT_KEEPOUT_ZONES
 	KeepoutZone keepoutZone;					// currently we support just one keepout zone

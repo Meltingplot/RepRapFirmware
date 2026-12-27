@@ -17,12 +17,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #define RRF_ASSERT(_expr) do { if (!(_expr)) { printf("RRF_ASSERT failed at %s:%d\n", __FILE__, __LINE__); exit(2); } } while (false)
+
+#define _ecv_array
+#define _ecv_null
 
 constexpr uint16_t SbcCodeBufferSize = 4096;					// src/SBC/SbcMessageFormats.h
 constexpr size_t MaxGCodeBinaryLength = 384;					// src/SBC/SbcMessageFormats.h
@@ -80,10 +86,14 @@ struct MachineState
 	bool waitingForAcknowledgement = false;
 };
 
-class Channel
+// src/GCodes/GCodeChannel.h
+class GCodeChannel
 {
 public:
-	explicit Channel(uint8_t c) noexcept : channel(c) { }
+	static constexpr uint8_t SBC = 8;
+
+	explicit GCodeChannel(uint8_t c) noexcept : channel(c) { }
+	bool operator==(uint8_t c) const noexcept { return channel == c; }
 	uint8_t RawValue() const noexcept { return channel; }
 
 private:
@@ -102,10 +112,10 @@ public:
 	bool IsAbortRequested() const noexcept { return false; }
 	bool IsFileChannel() const noexcept { return false; }
 	bool IsMessagePromptPending() const noexcept { return false; }
-	bool IsRecordPending() const noexcept { return false; }
+	bool IsRecordPending() const noexcept { return recordPending; }
 	bool IsFailedMacroPending() const noexcept { return false; }
 	MachineState& LatestMachineState() noexcept { return machineState; }
-	Channel GetChannel() const noexcept { return channel; }
+	GCodeChannel GetChannel() const noexcept { return channel; }
 
 	bool HasBuffer() const noexcept { return buffer != nullptr; }
 	void AllocateBinaryBuffer() noexcept { buffer = static_cast<char *>(Tasks::AllocPermanent(MaxGCodeBinaryLength)); }
@@ -124,12 +134,15 @@ public:
 	}
 
 	void DecodeCommand() noexcept { }
+	void PutAndDecode(const char *text) noexcept { script = text; ++scriptsPut; }
 
-	unsigned int codesPut = 0;
+	unsigned int codesPut = 0, scriptsPut = 0;
+	bool recordPending = false;										// an abort that the main task has not applied yet
+	std::string script;
 	int32_t lastMajorCode = -1;
 
 private:
-	Channel channel;
+	GCodeChannel channel;
 	MachineState machineState;
 	char *buffer = nullptr;
 };
@@ -157,6 +170,8 @@ public:
 	alignas(4) char codeBuffer[SbcCodeBufferSize];
 	volatile uint16_t rxPointer = 0, txPointer = 0, txEnd = 0;
 	volatile bool sendBufferUpdate = false;
+	const char *_ecv_array _ecv_null disconnectScript = nullptr;		// M576.2 P
+	std::atomic<bool> disconnectScriptPending{false};
 	bool reportPause = false;
 };
 
@@ -255,6 +270,34 @@ int main()
 		if (sbc.FillBuffer(gb1) || sbc.FillBuffer(gb1)) { why = "channel 1 read the code of channel 3"; }
 		if (allocations != 0) { why += " channel 1 allocated a buffer for a code of another channel"; }
 		Report("a channel without codes allocates nothing while other channels have codes", why);
+	}
+
+	// The script of M576.2, which the loss of the connection starts (SbcInterface::InvalidateResources sets disconnectScriptPending)
+	{
+		SbcInterface sbc;
+		GCodeBuffer http(0), gb(GCodeChannel::SBC);
+		sbc.disconnectScript = "M42 P0 S0";
+		std::string why;
+		if (sbc.FillBuffer(gb)) { why = "the script ran without a lost connection"; }
+		sbc.disconnectScriptPending = true;
+		if (sbc.FillBuffer(http) || http.scriptsPut != 0) { why += " another channel took the script"; }
+		gb.recordPending = true;
+		if (sbc.FillBuffer(gb) || gb.scriptsPut != 0) { why += " the script started before the recorded abort was applied"; }
+		gb.recordPending = false;
+		if (!sbc.FillBuffer(gb) || gb.scriptsPut != 1 || gb.script != "M42 P0 S0") { why += " the SBC channel did not get the script"; }
+		if (sbc.FillBuffer(gb) || gb.scriptsPut != 1) { why += " the script ran twice"; }
+		Report("the disconnect script runs once on the SBC channel, after the recorded abort has been applied", why);
+	}
+
+	{
+		SbcInterface sbc;
+		GCodeBuffer gb(GCodeChannel::SBC);
+		sbc.disconnectScriptPending = true;
+		std::string why;
+		if (sbc.FillBuffer(gb) || gb.scriptsPut != 0) { why = "something was run"; }
+		sbc.disconnectScript = "M42 P0 S0";
+		if (sbc.FillBuffer(gb)) { why += " a script that was set later ran for the earlier loss"; }
+		Report("a lost connection without a script runs nothing, also not when a script is set later", why);
 	}
 
 	printf("%u passed, %u failed\n", passed, failed);

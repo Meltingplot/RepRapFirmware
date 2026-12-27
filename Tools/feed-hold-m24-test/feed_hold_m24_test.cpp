@@ -1,6 +1,8 @@
 // Host test of M24 during a feed hold (upstream 2092f4148, "M24 during a feed hold no longer resumes a paused job"), compiled from the real
 // text that the Makefile extracts: RegularGCodeInput::CheckForUrgentCommand (src/GCodes/GCodeInput.cpp) with enum class GCodeInputState
-// (src/GCodes/GCodeInput.h), and the feed hold block of "case 24:" in GCodes::HandleMcode (src/GCodes/GCodes2.cpp).
+// (src/GCodes/GCodeInput.h), and the feed hold block of "case 24:" in GCodes::HandleMcode (src/GCodes/GCodes2.cpp). The scanner runs in an
+// input task and only records what is to be done (GCodes::RequestFeedHoldAction, src/GCodes/GCodes3.cpp); the main task does it at the start
+// of GCodes::Spin (src/GCodes/GCodes.cpp). Both are extracted as well, and the test plays the main task after each line.
 //
 // M24 while a feed hold is active releases the hold. Before 2092f4148 it also resumed a print that was paused, because the hold block of
 // HandleMcode only stopped when no print was paused ("If the print is paused as well, carry on and resume it too") and the urgent command
@@ -27,6 +29,9 @@ enum class PauseState : uint8_t { notPaused = 0, pausing, paused, resuming, canc
 enum class GCodeResult : uint8_t { notFinished, ok, warning, error };
 
 #include "GCodeInputState.inc"
+#include "FeedHoldRequest.inc"
+
+class GCodeBuffer { };
 
 // What the hold block uses of the reply StringRef
 struct Reply
@@ -58,7 +63,10 @@ public:
 
 	PauseState GetPauseState() const noexcept { return pauseState; }
 	bool IsFeedHoldTriggerActive() const noexcept { return feedHoldTriggerActive; }
-	void RequestStopAndAbort() noexcept { ++stopAndAborts; }
+	void RequestFeedHoldAction(FeedHoldRequest request) noexcept;
+	void SpinFeedHoldRequest() noexcept;						// the part of Spin that carries out the request
+	void StopAndAbortMotion(const GCodeBuffer&) noexcept { ++stopAndAborts; }
+	GCodeBuffer *AutoPauseGCode() noexcept { return &autoPause; }
 	void CancelWaitForTemperatures(bool) noexcept { }
 	void Reset() noexcept { }
 	void RestoreReadAheadPositions() noexcept { ++readAheadRestores; }
@@ -67,6 +75,8 @@ public:
 
 	PauseState pauseState = PauseState::notPaused;
 	std::atomic<bool> feedHoldTriggerActive = false;
+	std::atomic<FeedHoldRequest> feedHoldRequest = FeedHoldRequest::none;
+	GCodeBuffer autoPause;
 	unsigned int stopAndAborts = 0, readAheadRestores = 0;
 };
 
@@ -95,6 +105,13 @@ GCodes::M24Outcome GCodes::RunM24HoldBlock(Reply& reply, GCodeResult& result) no
 	}
 	return M24Outcome::done;
 }
+
+void GCodes::SpinFeedHoldRequest() noexcept
+{
+#include "SpinFeedHoldRequest.inc"
+}
+
+#include "RequestFeedHoldAction.inc"
 
 // The members of RegularGCodeInput (src/GCodes/GCodeInput.h:86-107) that CheckForUrgentCommand uses. Reset counts its calls; the real one
 // also empties the buffer (src/GCodes/GCodeInput.cpp:92-96), which is how the scanner swallows a command it has handled
@@ -140,6 +157,7 @@ static void SetUp(bool held, PauseState pauseState, bool triggerActive) noexcept
 	reprap.gcodes.pauseState = pauseState;
 	reprap.gcodes.feedHoldTriggerActive = triggerActive;
 	reprap.gcodes.stopAndAborts = reprap.gcodes.readAheadRestores = 0;
+	reprap.gcodes.feedHoldRequest = FeedHoldRequest::none;
 }
 
 // Feed a line to the scanner as an input task does (GCodeInput.cpp:390 and 663) and say whether it swallowed the line
@@ -163,6 +181,12 @@ static std::string ExpectScan(const char *line, bool swallow, unsigned int relea
 	std::string why;
 	const bool heldBefore = reprap.move.held;
 	const bool swallowed = Scan(line);
+	if (reprap.move.releases != 0 || reprap.move.feedHolds != 0 || reprap.gcodes.stopAndAborts != 0)
+	{
+		Add(why, "the input task acted itself instead of leaving it to the main task");
+	}
+	reprap.gcodes.SpinFeedHoldRequest();
+	reprap.gcodes.SpinFeedHoldRequest();						// a request is carried out once
 	if (swallowed != swallow)
 	{
 		Add(why, swallow ? "the scanner did not swallow the line, so it is queued behind the held code" : "the scanner swallowed the line");
@@ -198,6 +222,42 @@ int main()
 
 	SetUp(true, PauseState::paused, false);
 	Report("scanner: M24 with a parameter during a hold is left to HandleMcode", ExpectScan("M24 P0\n", false, 0));
+
+	{
+		SetUp(true, PauseState::notPaused, false);
+		const std::string why = ExpectScan("M24\n", true, 1);
+		Report("Spin: the release of the scanner gives the held streams their read-ahead positions back",
+				(!why.empty()) ? why : (reprap.gcodes.readAheadRestores == 1) ? "" : "restored " + std::to_string(reprap.gcodes.readAheadRestores) + " times instead of once");
+	}
+
+	{
+		SetUp(true, PauseState::notPaused, false);
+		std::string why;
+		(void)Scan("M24\n");
+		reprap.gcodes.feedHoldTriggerActive = true;				// the trigger fires before the main task gets there
+		reprap.gcodes.SpinFeedHoldRequest();
+		if (reprap.move.releases != 0) { Add(why, "released the hold although its trigger is active"); }
+		Report("Spin: a trigger that becomes active after the scanner took M24 keeps the hold", why);
+	}
+
+	{
+		SetUp(false, PauseState::notPaused, false);
+		std::string why;
+		if (Scan("M25.1\n")) { Add(why, "the scanner swallowed M25.1, which must also run from the queue"); }
+		reprap.gcodes.SpinFeedHoldRequest();
+		if (reprap.move.feedHolds != 1) { Add(why, std::to_string(reprap.move.feedHolds) + " feed holds instead of one"); }
+		Report("scanner and Spin: M25.1 holds the motion and stays in the queue", why);
+	}
+
+	{
+		SetUp(false, PauseState::notPaused, false);
+		std::string why;
+		if (!Scan("M25.1 S1\n")) { Add(why, "the scanner did not swallow the line"); }
+		(void)Scan("M25.1\n");									// a later request must not replace the stop and abort
+		reprap.gcodes.SpinFeedHoldRequest();
+		if (reprap.gcodes.stopAndAborts != 1) { Add(why, std::to_string(reprap.gcodes.stopAndAborts) + " stop and aborts instead of one"); }
+		Report("scanner and Spin: M25.1 S1 stops and aborts once, and a later request does not replace it", why);
+	}
 
 	// The feed hold block of M24 in GCodes::HandleMcode (src/GCodes/GCodes2.cpp:1228-1243), which every M24 reaches that the scanner left
 	// alone, including all M24 from the SBC

@@ -94,6 +94,7 @@ public:
 
 	// The parameter functions of src/GCodes/GCodeBuffer/GCodeBuffer.h that the extracted functions call
 	int8_t GetCommandFraction() const noexcept { return fraction; }
+	bool IsCompletelyIdle() const noexcept { return true; }
 
 	bool Seen(char c) noexcept
 	{

@@ -1,10 +1,13 @@
 # Feed hold M24 host test
 
-This test runs RRF's real handling of M24 during a feed hold on a PC. The Makefile copies three parts out of the source at build time,
+This test runs RRF's real handling of M24 during a feed hold on a PC. The Makefile copies these parts out of the source at build time,
 as `Tools/queued-code-buffer-test` does:
 - `RegularGCodeInput::CheckForUrgentCommand` from `src/GCodes/GCodeInput.cpp`;
 - `enum class GCodeInputState` from `src/GCodes/GCodeInput.h`;
-- the feed hold block of `case 24:` in `GCodes::HandleMcode` from `src/GCodes/GCodes2.cpp`.
+- the feed hold block of `case 24:` in `GCodes::HandleMcode` from `src/GCodes/GCodes2.cpp`;
+- `enum class FeedHoldRequest` (`src/GCodes/GCodes.h`), `GCodes::RequestFeedHoldAction` (`src/GCodes/GCodes3.cpp`) and the switch of
+  `GCodes::Spin` that carries out the request (`src/GCodes/GCodes.cpp`). Since the sync of 2026-12-27 the scanner, which runs in an input task,
+  only records the request, and the main task holds, releases or stops and aborts.
 
 `feed_hold_m24_test.cpp` gives them stand-ins for the parts of `Move`, `GCodes` and `RepRap` they use, with counters for what they call.
 
@@ -39,6 +42,8 @@ The test feeds lines to the scanner character by character and runs the hold blo
 | plain M24, hold, trigger active: left to `HandleMcode` | scanner | as before |
 | plain M24, no hold: left to `HandleMcode` | scanner | as before |
 | M24 with a parameter, hold: left to `HandleMcode` | scanner | as before |
+| the release restores the read-ahead positions; a trigger that fires before the main task gets there keeps the hold | scanner, `Spin` | not covered by it |
+| M25.1: one hold, stays queued. M25.1 S1: swallowed, one stop and abort, not replaced by a later request | scanner, `Spin` | not covered by it |
 | hold, print paused: released, read-ahead restored, stops, print stays paused | `HandleMcode` | changed |
 | hold, no print paused: released and stops | `HandleMcode` | as before |
 | hold, trigger active: refused, nothing released | `HandleMcode` | as before |

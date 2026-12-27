@@ -23,6 +23,9 @@ leaves the code pending without moving the ring pointers, the next call reads it
 once, the code of another channel stays pending until its channel reads it and is read once, the ring pointers are reset when the
 ring is read completely, and nothing is read or allocated while no code of the channel is pending.
 
+It also covers the script of M576.2 that `FillBuffer` starts on the SBC channel after the connection was lost: once, on no other channel, and
+not before the main task has applied the abort that `InvalidateResources` recorded for the channel.
+
 ## Running
 
 ```

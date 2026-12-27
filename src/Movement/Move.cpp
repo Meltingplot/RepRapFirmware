@@ -64,6 +64,7 @@
 #define AVOID_SHORT_SEGMENTS	(0)
 
 constexpr float MinStepPulseTiming = 0.2;												// we assume that we always generate step high and low times at least this wide without special action
+constexpr float MaxStepPulseTiming = 100.0;												// the step ISR busy-waits this long per step edge
 
 Task<Move::MoveTaskStackWords> Move::moveTask;
 
@@ -782,7 +783,13 @@ void Move::Exit() noexcept
 				{
 					if (nextMove.moveType == 0)
 					{
-						AxisAndBedTransform(nextMove.coords, nextMove.movementTool, true);
+						AxisAndBedTransform(nextMove.coords, nextMove.movementTool,
+#if SUPPORT_SCANNING_PROBES
+												!nextMove.scanningProbeMove
+#else
+												true
+#endif
+												);
 					}
 
 					const MovementError err = (nextMove.isHoldJog != 0)
@@ -2987,9 +2994,9 @@ void Move::CheckEndstops(bool executingMove) noexcept
 		{
 		case EndstopHitAction::stopAll:
 #if SUPPORT_CAN_EXPANSION
-			if (StopAllDrivers(executingMove, hitDetails.whenTriggered)) { wakeAsyncSender = true; }
+			if (StopDriversCheckingEndstops(executingMove, hitDetails.whenTriggered)) { wakeAsyncSender = true; }
 #else
-			StopAllDrivers(executingMove, hitDetails.whenTriggered);
+			StopDriversCheckingEndstops(executingMove, hitDetails.whenTriggered);
 #endif
 			if (hitDetails.isZProbe)
 			{
@@ -3123,7 +3130,7 @@ void Move::StepDrivers(uint32_t now) noexcept
 	}
 
 	// Calculate the next step times. We must do this even if no local drivers are stepping in case endstops or Z probes are active.
-	PrepareForNextSteps(dm, flags, now);
+	PrepareForNextSteps(dm, now);
 #else
 # if SUPPORT_SLOW_DRIVERS											// if supporting slow drivers
 	if ((driversStepping & slowDriversBitmap) != 0)					// if using some slow drivers
@@ -3139,7 +3146,7 @@ void Move::StepDrivers(uint32_t now) noexcept
 		StepPins::StepDriversHigh(driversStepping);					// step drivers high
 		lastStepPulseTime = StepTimer::GetTimerTicks();
 
-		PrepareForNextSteps(dm, flags, now);
+		PrepareForNextSteps(dm, now);
 
 		while (StepTimer::GetTimerTicks() - lastStepPulseTime < GetSlowDriverStepHighClocks()) {}
 		StepPins::StepDriversLow(driversStepping);					// step drivers low
@@ -3152,7 +3159,7 @@ void Move::StepDrivers(uint32_t now) noexcept
 # if SAME70
 		__DSB();													// without this the step pulse can be far too short
 # endif
-		PrepareForNextSteps(dm, flags, now);
+		PrepareForNextSteps(dm, now);
 		StepPins::StepDriversLow(driversStepping);					// step drivers low
 	}
 #endif
@@ -3178,7 +3185,7 @@ void Move::StepDrivers(uint32_t now) noexcept
 
 // Prepare each DM that we generated a step for for the next step
 // This is called only by the step ISR
-void Move::PrepareForNextSteps(DriveMovement *stopDm, MovementFlags flags, uint32_t now) noexcept
+void Move::PrepareForNextSteps(DriveMovement *stopDm, uint32_t now) noexcept
 {
 	for (DriveMovement *_ecv_null dm2 = activeDMs; dm2 != stopDm; dm2 = dm2->nextDM)
 	{
@@ -3192,8 +3199,8 @@ void Move::PrepareForNextSteps(DriveMovement *stopDm, MovementFlags flags, uint3
 #endif
 				{
 # if SUPPORT_CAN_EXPANSION
-					flags |= dm2->segmentFlags;
-					if (unlikely(!flags.checkEndstops && dm2->driversNormallyUsed == 0))
+					// Test the flags of each DM, a remote drive of another motion system may be due in the same interrupt
+					if (unlikely(!dm2->segmentFlags.checkEndstops && dm2->driversNormallyUsed == 0))
 					{
 						dm2->TakeStepsAndCalcStepTimeRarely(now);
 					}
@@ -3207,7 +3214,7 @@ void Move::PrepareForNextSteps(DriveMovement *stopDm, MovementFlags flags, uint3
 			}
 		}
 # if SUPPORT_CAN_EXPANSION
-		else if (unlikely(!flags.checkEndstops && dm2->driversNormallyUsed == 0))
+		else if (unlikely(!dm2->segmentFlags.checkEndstops && dm2->driversNormallyUsed == 0))
 		{
 			dm2->TakeStepsAndCalcStepTimeRarely(now);
 		}
@@ -3314,14 +3321,30 @@ void Move::SimulateSteppingDrivers(Platform& p) noexcept
 	}
 }
 
-// This is called when we abort a move because we have hit an endstop.
-// It stops all drives and adjusts the end points of the current move to account for how far through the move we got.
+// This is called when we abandon all movement, e.g. when stepping is cancelled or after a step error.
+// It stops all drives and adjusts the end points of the current move to account for how far through the move we got
 bool Move::StopAllDrivers(bool executingMove, uint32_t when) noexcept
 {
 	bool wakeAsyncSender = false;
 	for (size_t drive = 0; drive < MaxAxesPlusExtruders; ++drive)
 	{
 		if (StopAxisOrExtruder(executingMove, drive, when)) { wakeAsyncSender = true; }
+	}
+	return wakeAsyncSender;
+}
+
+// This is called when an endstop or Z probe stops a move. It stops the drives of that move only,
+// because another motion system may be executing a move of its own at the same time.
+// Return true if any remote drivers were scheduled to be stopped.
+bool Move::StopDriversCheckingEndstops(bool executingMove, uint32_t when) noexcept
+{
+	bool wakeAsyncSender = false;
+	for (size_t drive = 0; drive < MaxAxesPlusExtruders; drive++)
+	{
+		if (dms[drive].CheckingEndstops() && StopAxisOrExtruder(executingMove, drive, when))
+		{
+			wakeAsyncSender = true;
+		}
 	}
 	return wakeAsyncSender;
 }
@@ -3364,6 +3387,7 @@ bool Move::StopAxisOrExtruder(bool executingMove, size_t logicalDrive, uint32_t 
 		// Otherwise we will pick up the wrong machine position when setting position after homing or probing.
 		// Ideally we would revert local drivers too, then we would execute this code unconditionally.
 		dm.currentMotorPosition = dm.positionAtMoveStart + netStepsTaken;
+		dm.distanceCarriedForwards = 0.0;			// the remote drivers drop their fraction when stopped, so the next move must start from whole steps on both sides
 	}
 #endif
 	return wakeAsyncSender;
@@ -3521,8 +3545,17 @@ void Move::SetExtruderDriver(size_t extruder, DriverId driver) noexcept
 	dms[logicalDriveNumber].isExtruder = true;
 }
 
-void Move::SetDriverStepTiming(size_t driver, const float microseconds[4]) noexcept
+GCodeResult Move::SetDriverStepTiming(size_t driver, const float microseconds[4], const StringRef& reply) noexcept
 {
+	for (size_t i = 0; i < 4; i++)
+	{
+		if (microseconds[i] > MaxStepPulseTiming)
+		{
+			reply.printf("step timing values must not exceed %.0fus", (double)MaxStepPulseTiming);
+			return GCodeResult::error;
+		}
+	}
+
 #ifdef DUET3_MB6XD
 	memcpyf(driverTimingMicroseconds[driver], microseconds, 4);
 	UpdateDriverTimings();
@@ -3550,6 +3583,7 @@ void Move::SetDriverStepTiming(size_t driver, const float microseconds[4]) noexc
 		}
 	}
 #endif
+	return GCodeResult::ok;
 }
 
 // Get the driver step timing, returning true if we are using slower timing than standard
@@ -3630,7 +3664,7 @@ GCodeResult Move::ConfigureStallDetection(GCodeBuffer& gb, const StringRef& repl
 		gb.GetUnsignedArray(extruderNumbers, numSeen, false);
 		for (size_t i = 0; i < numSeen; ++i)
 		{
-			if (extruderNumbers[i] < MaxExtruders)
+			if (extruderNumbers[i] < reprap.GetGCodes().GetNumExtruders())
 			{
 				const DriverId driver = GetExtruderDriver(extruderNumbers[i]);
 				if (driver.IsLocal())

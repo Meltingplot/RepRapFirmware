@@ -20,7 +20,8 @@ const size_t KoFirst = 3;
 
 const char *_ecv_array const overflowResponse = "overflow";
 const char *_ecv_array const badEscapeResponse = "bad escape";
-const char serviceUnavailableResponse[] = "HTTP/1.1 503 Service Unavailable\r\n\r\n";
+const char *_ecv_array const NoCacheHeaders = "Cache-Control: no-cache, no-store, must-revalidate\r\nPragma: no-cache\r\nExpires: 0\r\n";
+const char serviceUnavailableResponse[] = "HTTP/1.1 503 Service Unavailable\r\n";
 static_assert(ARRAY_SIZE(serviceUnavailableResponse) <= OUTPUT_BUFFER_SIZE, "OUTPUT_BUFFER_SIZE too small");
 
 const uint32_t HttpReceiveTimeout = 2000;
@@ -118,7 +119,7 @@ bool HttpResponder::Spin() noexcept
 		return true;
 
 	case ResponderState::gettingFileInfo:
-		(void)SendFileInfo(millis() - startedProcessingRequestAt >= MaxFileInfoGetTime);
+		SendFileInfo(millis() - startedProcessingRequestAt >= MaxFileInfoGetTime);
 		return true;
 
 #if HAS_MASS_STORAGE
@@ -743,38 +744,33 @@ HttpSessionKey HttpResponder::GetSessionKey() const noexcept
 	return (val == nullptr) ? NoSessionKey : StrToU32(val);
 }
 
-// Called to process a FileInfo request, which may take several calls
-// Return true if complete
-bool HttpResponder::SendFileInfo(bool quitEarly) noexcept
+// Called to process a FileInfo request
+void HttpResponder::SendFileInfo(bool quitEarly) noexcept
 {
 	OutputBuffer *_ecv_null jsonResponse = nullptr;
-	bool gotFileInfo = (reprap.GetFileInfoResponse(nullptr, filenameBeingProcessed.c_str(), jsonResponse, quitEarly) != GCodeResult::notFinished);
-	if (gotFileInfo)
+	const GCodeResult rslt = reprap.GetFileInfoResponse(nullptr, filenameBeingProcessed.c_str(), jsonResponse, quitEarly);
+	if (rslt == GCodeResult::notFinished)
 	{
-		// Got it - send the response now
-		outBuf->copy(	"HTTP/1.1 200 OK\r\n"
-						"Cache-Control: no-cache, no-store, must-revalidate\r\n"
-						"Pragma: no-cache\r\n"
-						"Expires: 0\r\n"
-						"Content-Type: application/json\r\n"
-					);
+		return;
+	}
+
+	filenameBeingProcessed.Clear();
+	if (rslt != GCodeResult::error)
+	{
+		StartUncachedOkResponse("application/json");
 		outBuf->catf("Content-Length: %u\r\n", (jsonResponse != nullptr) ? jsonResponse->Length() : 0);
 		AddCorsHeader();
 		outBuf->cat("Connection: close\r\n\r\n");
 		outBuf->Append(jsonResponse);
-		if (outBuf->HadOverflow())
+		if (!outBuf->HadOverflow())
 		{
-			OutputBuffer::ReleaseAll(outBuf);
-			ReportOutputBufferExhaustion(__FILE__, __LINE__);
-			gotFileInfo = false;
-		}
-		else
-		{
-			filenameBeingProcessed.Clear();
 			Commit();
+			return;
 		}
 	}
-	return gotFileInfo;
+
+	ReportOutputBufferExhaustion(__FILE__, __LINE__);
+	SendServiceUnavailable();
 }
 
 // Authenticate the client and return true on success including a new session key if supported
@@ -972,10 +968,7 @@ void HttpResponder::SendFile(const char *_ecv_array nameOfFileToSend, bool isWeb
 	// Don't cache files served by rr_download
 	if (!isWebFile)
 	{
-		outBuf->cat(	"Cache-Control: no-cache, no-store, must-revalidate\r\n"
-						"Pragma: no-cache\r\n"
-						"Expires: 0\r\n"
-					);
+		outBuf->cat(NoCacheHeaders);
 		AddCorsHeader();
 	}
 
@@ -1063,12 +1056,7 @@ void HttpResponder::SendGCodeReply() noexcept
 		}
 
 		// Send the whole G-Code reply as plain text to the client
-		outBuf->copy(	"HTTP/1.1 200 OK\r\n"
-						"Cache-Control: no-cache, no-store, must-revalidate\r\n"
-						"Pragma: no-cache\r\n"
-						"Expires: 0\r\n"
-						"Content-Type: text/plain\r\n"
-					);
+		StartUncachedOkResponse("text/plain");
 		outBuf->catf("Content-Length: %u\r\n", gcodeReply.DataLength());
 		AddCorsHeader();
 		outBuf->cat("Connection: close\r\n\r\n");
@@ -1143,8 +1131,7 @@ void HttpResponder::SendJsonResponse(const char *_ecv_array command) noexcept
 		ReportOutputBufferExhaustion(__FILE__, __LINE__);
 
 		// We know that we have an output buffer, but it may be too short to send a long reply, so send a short one
-		outBuf->copy(serviceUnavailableResponse);
-		Commit(ResponderState::free, false);
+		SendServiceUnavailable();
 		return;
 	}
 
@@ -1162,12 +1149,7 @@ void HttpResponder::SendJsonResponse(const char *_ecv_array command) noexcept
 	// so other tasks may allocate buffers meanwhile, and the previous mechanism for ensuring that there is sufficient
 	// buffer space remaining don't work.
 	// This response is currently about 230 bytes long in the worst case.
-	outBuf->copy(	"HTTP/1.1 200 OK\r\n"
-					"Cache-Control: no-cache, no-store, must-revalidate\r\n"
-					"Pragma: no-cache\r\n"
-					"Expires: 0\r\n"
-					"Content-Type: application/json\r\n"
-				);
+	StartUncachedOkResponse("application/json");
 	const unsigned int replyLength = (jsonResponse != nullptr) ? jsonResponse->Length() : 0;
 	outBuf->catf("Content-Length: %u\r\n", replyLength);
 	AddCorsHeader();
@@ -1181,8 +1163,7 @@ void HttpResponder::SendJsonResponse(const char *_ecv_array command) noexcept
 		ReportOutputBufferExhaustion(__FILE__, __LINE__);
 
 		// We know that we have an output buffer, but it may be too short to send a long reply, so send a short one
-		outBuf->copy(serviceUnavailableResponse);
-		Commit(ResponderState::free, false);
+		SendServiceUnavailable();
 		return;
 	}
 
@@ -1268,11 +1249,9 @@ void HttpResponder::ProcessRequest() noexcept
 		{
 			outBuf->copy(	"HTTP/1.1 204 No Content\r\n"
 							"Allow: OPTIONS, GET, POST\r\n"
-							"Cache-Control: no-cache, no-store, must-revalidate\r\n"
-							"Pragma: no-cache\r\n"
-							"Expires: 0\r\n"
-							"Content-Length: 0\r\n"
 						);
+			outBuf->cat(NoCacheHeaders);
+			outBuf->cat("Content-Length: 0\r\n");
 			if (reprap.GetNetwork().GetCorsSite() != nullptr)
 			{
 				outBuf->catf("Access-Control-Allow-Headers: Content-Type, X-Session-Key\r\n");
@@ -1281,8 +1260,8 @@ void HttpResponder::ProcessRequest() noexcept
 			outBuf->cat("\r\n");
 			if (outBuf->HadOverflow())
 			{
-				OutputBuffer::ReleaseAll(outBuf);
 				ReportOutputBufferExhaustion(__FILE__, __LINE__);
+				SendServiceUnavailable();
 			}
 			else
 			{
@@ -1660,12 +1639,28 @@ void HttpResponder::Diagnostics(const StringRef& reply) const noexcept
 	reply.lcatf("HTTP sessions: %u of %u", numSessions, MaxHttpSessions);
 }
 
+void HttpResponder::StartUncachedOkResponse(const char *_ecv_array contentType) noexcept
+{
+	outBuf->copy("HTTP/1.1 200 OK\r\n");
+	outBuf->cat(NoCacheHeaders);
+	outBuf->catf("Content-Type: %s\r\n", contentType);
+}
+
 void HttpResponder::AddCorsHeader() noexcept
 {
 	if (reprap.GetNetwork().GetCorsSite() != nullptr)
 	{
 		outBuf->catf("Access-Control-Allow-Origin: %s\r\n", reprap.GetNetwork().GetCorsSite());
 	}
+}
+
+// Send a 503 reply and close the connection. It fits in the first buffer of outBuf, so it can be sent when no more buffers are available
+void HttpResponder::SendServiceUnavailable() noexcept
+{
+	outBuf->copy(serviceUnavailableResponse);
+	AddCorsHeader();
+	outBuf->cat("\r\n");
+	Commit(ResponderState::free, false);
 }
 
 // Static data

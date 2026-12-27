@@ -80,10 +80,6 @@ static_assert(CONF_HSMCI_XDMAC_CHANNEL == DmacChanHsmci, "mismatched DMA channel
 # include <DmacManager.h>
 #endif
 
-#if SAM4S
-# include <wdt/wdt.h>
-#endif
-
 // We call vTaskNotifyGiveFromISR from various interrupts, so the following must be true
 static_assert(configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY <= NvicPriorityHSMCI, "configMAX_SYSCALL_INTERRUPT_PRIORITY is set too high");
 
@@ -1701,7 +1697,7 @@ OutputBuffer *_ecv_null RepRap::GetFileFragment(const GCodeBuffer *_ecv_null gb,
 #endif
 
 // Get information for the specified file, or the currently printing file (if 'filename' is null or empty), in JSON format
-// Return GCodeResult::Warning if the file doesn't exist, else GCodeResult::ok or GCodeResult::notFinished
+// Return GCodeResult::Warning if the file doesn't exist, GCodeResult::error if quitEarly is set and no output buffer is available, else GCodeResult::ok or GCodeResult::notFinished
 GCodeResult RepRap::GetFileInfoResponse(const GCodeBuffer *_ecv_null gb, c_string _ecv_null filename, OutputBuffer *_ecv_null &response, bool quitEarly) noexcept
 {
 	const bool specificFile = (filename != nullptr && filename[0] != 0);
@@ -1734,7 +1730,7 @@ GCodeResult RepRap::GetFileInfoResponse(const GCodeBuffer *_ecv_null gb, c_strin
 
 	if (!OutputBuffer::Allocate(response, false))
 	{
-		return GCodeResult::notFinished;
+		return quitEarly ? GCodeResult::error : GCodeResult::notFinished;
 	}
 
 	StartJsonResponse(gb, response);
@@ -2342,10 +2338,8 @@ void RepRap::StartIap(c_string _ecv_null filename) noexcept
 	(void)*(reinterpret_cast<const volatile char*>(0x30000000));
 #elif SAME70
 	(void)*(reinterpret_cast<const volatile char*>(0x30000000));
-#elif SAM4E || SAM4S
+#elif SAM4E
 	(void)*(reinterpret_cast<const volatile char*>(0x20800000));
-#elif SAM3XA
-	(void)*(reinterpret_cast<const volatile char*>(0x20200000));
 #else
 # error Unsupported processor
 #endif

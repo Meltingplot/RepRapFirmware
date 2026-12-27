@@ -497,12 +497,37 @@ GCodeResult EndstopsManager::HandleM574(GCodeBuffer& gb, const StringRef& reply,
 			return GCodeResult::error;
 		}
 
+		// Read the names before the existing endstop is deleted. "nil" only makes sense to free the pins (M574 X0 P"nil")
+		String<MaxMultiplePinNamesLength> portNames;
+		gb.GetReducedString(portNames.GetRef());
+		const char *_ecv_array _ecv_null p = portNames.c_str();
+		while (p != nullptr)
+		{
+			if (IoPort::IsNoPinName(p))
+			{
+				if (lastPosSeen != EndStopPosition::noEndStop)
+				{
+					reply.printf("Pin name needed for switch-type endstop on %c axis", reprap.GetGCodes().GetAxisLetters()[lastAxisSeen]);
+					return GCodeResult::error;
+				}
+				WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);	// we are about to delete an object model object
+				WriteLocker lock(endstopsLock);
+				DeleteObject(axisEndstops[lastAxisSeen]);
+				return GCodeResult::ok;
+			}
+			p = strchr(p, '+');
+			if (p != nullptr)
+			{
+				p++;
+			}
+		}
+
 		WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);		// we are about to delete an object model object
 		WriteLocker lock(endstopsLock);
 
 		DeleteObject(axisEndstops[lastAxisSeen]);		// this clears the pointer before it deletes the endstop, which the CAN receive task relies on
 		SwitchEndstop * const sw = new SwitchEndstop(lastAxisSeen, lastPosSeen);
-		const GCodeResult rslt = sw->Configure(gb, reply);
+		const GCodeResult rslt = sw->Configure(portNames.c_str(), reply);
 		if (Succeeded(rslt))
 		{
 			axisEndstops[lastAxisSeen] = sw;
@@ -652,17 +677,9 @@ GCodeResult EndstopsManager::ProgramZProbe(GCodeBuffer& gb, const StringRef& rep
 	{
 		uint32_t zProbeProgram[MaxZProbeProgramBytes];
 		size_t len = MaxZProbeProgramBytes;
-		gb.GetUnsignedArray(zProbeProgram, len, false);
+		gb.GetLimitedUnsignedArray('S', zProbeProgram, len, 256, false);
 		if (len != 0)
 		{
-			for (size_t i = 0; i < len; ++i)
-			{
-				if (zProbeProgram[i] > 255)
-				{
-					reply.copy("Out of range value in program bytes");
-					return GCodeResult::error;
-				}
-			}
 			return zProbe->SendProgram(zProbeProgram, len, reply);
 		}
 	}
@@ -763,6 +780,17 @@ GCodeResult EndstopsManager::HandleM558(GCodeBuffer& gb, const StringRef &reply)
 			return GCodeResult::error;
 		}
 
+		if (seenPort && probeType != (unsigned int)ZProbeType::none && probeType != (unsigned int)ZProbeType::zMotorStall)
+		{
+			String<StringLength100> pinNames;
+			gb.GetReducedString(pinNames.GetRef());
+			if (IoPort::IsNoPinName(pinNames.c_str()))
+			{
+				reply.copy("Z probe input pin name needed");
+				return GCodeResult::error;
+			}
+		}
+
 		DeleteObject(zProbes[probeNumber]);		// delete the old probe first, the new one might use the same ports
 
 		ZProbe *_ecv_from newProbe;
@@ -823,7 +851,17 @@ GCodeResult EndstopsManager::HandleM558(GCodeBuffer& gb, const StringRef &reply)
 			break;
 		}
 
-		const GCodeResult rslt = newProbe->Configure(gb, reply, seen);
+		GCodeResult rslt;
+		try
+		{
+			rslt = newProbe->Configure(gb, reply, seen);
+		}
+		catch (const GCodeException&)
+		{
+			delete newProbe;
+			throw;
+		}
+
 		if (Succeeded(rslt))
 		{
 			zProbes[probeNumber] = newProbe;
