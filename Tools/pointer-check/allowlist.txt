@@ -99,9 +99,11 @@ GCodeMachineState::previous                                           # GCodeMac
 GCodeQueue::freeItems                                                 # QueuedCode *; SAFE-ONE-TASK: MAIN only; nodes are allocated once and never freed
 GCodeQueue::queuedItems                                               # QueuedCode *; SAFE-ONE-TASK: MAIN only; nodes are allocated once and never freed
 GCodes::deferredPauseCommandPending                                   # char const *; SAFE-PERMANENT: points only to string literals; MAIN only
+GCodes::deferredPauseStreamWaiting                                    # GCodeBuffer const *; SAFE-ONE-TASK: MAIN only (HandleMcode, Spin, Reset); compared, never dereferenced; GCodeBuffers are never freed
 GCodes::fileBeingHashed                                               # FileStore *; SAFE-ONE-TASK: MAIN only (M38); cleared when the file is closed
 GCodes::gcodeSources                                                  # GCodeBuffer * []; SAFE-PERMANENT: filled in the GCodes constructor before other tasks start, never changed
 GCodes::httpInput                                                     # NetworkGCodeInput *; SAFE-PERMANENT: set in the GCodes constructor, never changed or freed; NETWORK reads it
+GCodes::pauseChannelWaiting                                           # GCodeBuffer const *; SAFE-ONE-TASK: MAIN only (HandleMcode, Spin, Reset); GCodeBuffers are never freed
 GCodes::powerFailScript                                               # char *; SUSPECT: reseated before delete: safe for SBC readers except while MAIN runs at an inherited priority (K22), not for NETWORK (same prio as MAIN) (standalone, see census.md)
 GCodes::resourceOwners                                                # GCodeBuffer const * []; SAFE-PERMANENT: targets are the never-freed GCodeBuffers; claim under TaskCriticalSectionLocker
 GCodes::sdTimingFile                                                  # FileStore *; SAFE-ONE-TASK: MAIN only (SD timing test); stale after Close but not used again
@@ -248,6 +250,7 @@ SbcInterface::asyncWriteBuffer                                        # FileWrit
 SbcInterface::asyncWriteData                                          # char const *; SAFE-ORDER: MAIN->SBC handoff with asyncWriteBuffer; SBC advances it only during writeAsync
 SbcInterface::asyncWriteErrorFlag                                     # atomic *; SAFE-ORDER: points into static FileStore; set before the slot is freed; reuse waits for the slot
 SbcInterface::codeBuffer                                              # char *; SAFE-PERMANENT: allocated once in Init, never freed; contents under TaskCriticalSectionLocker
+SbcInterface::disconnectScript                                        # char *; SAFE-ONE-TASK: M576.2 replaces it and FillBuffer copies it, both MAIN; the SBC task only sets disconnectScriptPending
 SbcInterface::filePath                                                # char const *; SAFE-ORDER: MAIN sets under fileMutex; SBC (higher prio) copies it only while its op is pending
 SbcInterface::fileReadBuffer                                          # char *; SAFE-ORDER: MAIN sets under fileMutex; SBC fills it only while fileOperation==read, clamped
 SbcInterface::fileWriteBuffer                                         # char const *; SAFE-ORDER: MAIN sets under fileMutex; SBC reads/advances it only while fileOperation==write
