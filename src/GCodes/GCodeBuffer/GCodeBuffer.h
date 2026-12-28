@@ -203,7 +203,7 @@ public:
 	bool PushState(bool withinSameFile) noexcept;							// Push state returning true if successful (i.e. stack not overflowed)
 	bool PopState(bool withinSameFile) noexcept;							// Pop state returning true if successful (i.e. no stack underrun)
 
-	void AbortFile(bool abortAll) noexcept;
+	void AbortFile(bool abortAll, bool cancelled = false) noexcept;
 	bool IsDoingFile() const noexcept;										// Return true if this source is executing a file
 	bool IsDoingLocalFile() const noexcept;									// Return true if this source is executing a file from the local SD card
 	bool IsDoingFileMacro(bool unlessClosed = false) const noexcept;		// Return true if this source is executing a file macro
@@ -240,7 +240,8 @@ public:
 
 	bool IsAbortRequested() const noexcept { return abortFile; }			// Is the cancellation of the current file requested?
 	bool IsAbortAllRequested() const noexcept { return abortAllFiles; }		// Is the cancellation of all files being executed on this channel requested?
-	void FileAbortSent() noexcept { abortFile = false; abortAllFiles = false; }	// Called when the SBC has been notified about a file (or all files) being closed
+	bool IsJobCancelled() const noexcept { return jobCancelled; }			// Are all files closed because the user has cancelled the job?
+	void FileAbortSent() noexcept { abortFile = false; abortAllFiles = false; jobCancelled = false; }	// Called when the SBC has been notified about a file (or all files) being closed
 
 	bool IsMessagePromptPending() const noexcept { return messagePromptPending; }	// Is the SBC supposed to be notified about a message waiting for acknowledgement?
 	void MessagePromptSent() noexcept { messagePromptPending = false; }				// Called when the SBC has been notified about a message waiting for acknowledgement
@@ -457,8 +458,9 @@ private:
 	// Cleared by the SBC task under the GB mutex but set by the main task without it (MessageBoxClosed, AbortFile from other channels),
 	// so each has a byte of its own: a stale read-modify-write of a shared bitfield byte would undo the SBC task's change
 	bool macroJustStarted;			// Whether the GB has just started a macro file
-	volatile bool abortFile;		// Whether to abort the last file on the stack. Volatile because AbortFile relies on the order of its writes to this and abortAllFiles
+	volatile bool abortFile;		// Whether to abort the last file on the stack. Volatile because AbortFile relies on the order of its writes to this and the next two
 	volatile bool abortAllFiles;	// Whether to abort all opened files
+	volatile bool jobCancelled;		// Whether all files are aborted because the user has cancelled the job
 	bool sendToSbc;					// Indicates if the GB string content is supposed to be sent to the SBC
 	bool messagePromptPending;		// Has the SBC been notified about a message waiting for acknowledgement?
 	bool messageAcknowledged;		// Last message has been acknowledged

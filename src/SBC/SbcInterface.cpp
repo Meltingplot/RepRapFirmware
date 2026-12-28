@@ -1709,7 +1709,7 @@ void SbcInterface::ExchangeData() noexcept
 					// The SBC attributes a single file abort to the first code it has buffered for this channel and cancels all of them when
 					// all files are aborted, so every queued reply must go out before it
 					WriteQueuedCodeReplies();
-					if (gcodeReply.IsEmpty() && transfer.WriteAbortFileRequest(channel, gb->IsAbortAllRequested(), gb->GetChannelTag()))
+					if (gcodeReply.IsEmpty() && transfer.WriteAbortFileRequest(channel, gb->IsAbortAllRequested(), gb->IsJobCancelled(), gb->GetChannelTag()))
 					{
 						// DSF answers an abort of all files of its current epoch with InvalidateChannel. Until then the packets of the channel are dropped
 						if (gb->IsAbortAllRequested() && gb->GetChannelTag() != 0)

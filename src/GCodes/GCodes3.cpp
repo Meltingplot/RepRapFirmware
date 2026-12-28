@@ -1411,7 +1411,8 @@ void GCodes::DiscardQueuedMotion() noexcept
 
 // Drop what the job channels have read beyond the moves DiscardQueuedMotion has just thrown away: the macro frames they are in, the command being parsed
 // and, in SBC mode, the codes DSF has already transferred for them. A pause does all of this before a cancel can follow it, a feed hold does not,
-// so a job cancelled out of a feed hold would otherwise carry on with those codes as soon as cancel.g has finished
+// so a job cancelled out of a feed hold would otherwise carry on with those codes as soon as cancel.g has finished.
+// In SBC mode this also closes the job files and tells DSF that the user has cancelled the job, which is what ends the job there
 void GCodes::DiscardJobReadAhead() noexcept
 {
 	for (MovementState& ms : moveStates)
@@ -1426,10 +1427,11 @@ void GCodes::DiscardJobReadAhead() noexcept
 #if HAS_SBC_INTERFACE
 		if (reprap.UsingSbcInterface())
 		{
+			fgb.AbortFile(true, true);
 			fgb.Invalidate();						// the SBC task drops the codes it holds for this channel and clears the flag again
 			if (fgb.LatestMachineState().lastCodeFromSbc && fgb.GetState() != GCodeState::normal)
 			{
-				fgb.SetReplyVoid(true);				// DSF has dropped the job's codes, so a frame that survived must not reply later
+				fgb.SetReplyVoid(true);				// DSF drops the job's codes, so a frame that survived must not reply later
 			}
 		}
 #endif

@@ -83,7 +83,7 @@ public:
 	bool WriteCodeBufferUpdate(uint16_t bufferSpace) noexcept;
 	bool WriteCodeReply(MessageType type, OutputBuffer *&response) noexcept;
 	bool WriteMacroRequest(GCodeChannel channel, const char *filename, bool fromCode, uint16_t tag) noexcept;
-	bool WriteAbortFileRequest(GCodeChannel channel, bool abortAll, uint16_t tag) noexcept;
+	bool WriteAbortFileRequest(GCodeChannel channel, bool abortAll, bool jobCancelled, uint16_t tag) noexcept;
 	bool WriteMacroFileClosed(GCodeChannel channel, uint16_t tag) noexcept;
 	bool WritePrintPaused(FilePosition position, FilePosition position2, PrintPausedReason reason, uint16_t tag) noexcept;
 	bool WriteLocked(GCodeChannel channel, uint16_t tag) noexcept;

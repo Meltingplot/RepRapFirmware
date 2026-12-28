@@ -1598,7 +1598,7 @@ bool DataTransfer::WriteMacroRequest(GCodeChannel channel, const char *filename,
 	return true;
 }
 
-bool DataTransfer::WriteAbortFileRequest(GCodeChannel channel, bool abortAll, uint16_t tag) noexcept
+bool DataTransfer::WriteAbortFileRequest(GCodeChannel channel, bool abortAll, bool jobCancelled, uint16_t tag) noexcept
 {
 	if (!CanWritePacket(sizeof(AbortFileHeader)))
 	{
@@ -1612,6 +1612,7 @@ bool DataTransfer::WriteAbortFileRequest(GCodeChannel channel, bool abortAll, ui
 	AbortFileHeader *header = WriteDataHeader<AbortFileHeader>();
 	header->channel = channel.RawValue();
 	header->abortAll = abortAll;
+	header->jobCancelled = jobCancelled;
 	header->padding = 0;
 	return true;
 }
