@@ -848,32 +848,32 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 				}
 				else if (pauseState == PauseState::paused || (reprap.GetMove().IsFeedHoldActive() && reprap.GetPrintMonitor().IsPrinting()))
 				{
-					// Cancelling a print that has been paused, or one that a feed hold has brought to a stop. The held moves are dropped, because cancel.g and stop.g need movement
+					// Cancelling a print that has been paused, or one that a feed hold has brought to a stop. The held moves are dropped, because cancel.g and stop.g need movement.
+					// Once anything of the job has been dropped, the print must stop without another wait, else a M24 from another channel could resume what is left of it
 					if (reprap.GetMove().IsFeedHoldActive())
 					{
 						DiscardQueuedMotion();
 						DiscardJobReadAhead();
-						pauseState = PauseState::paused;				// the hold has gone with the moves, so this keeps the job from reading on and brings us back here while we wait for standstill
 					}
-					if (!LockAllMovementSystemsAndWaitForStandstill(gb))	// make sure everything has stopped
+					else
 					{
-						return false;
+						if (!LockAllMovementSystemsAndWaitForStandstill(gb))	// make sure everything has stopped
+						{
+							return false;
+						}
+#if HAS_SBC_INTERFACE
+						if (reprap.UsingSbcInterface())
+						{
+							DiscardJobReadAhead();					// DSF ends the job when we tell it
+						}
+#endif
 					}
 					const bool wasSimulating = IsSimulating();		// simulationMode may get cleared by CancelPrint
 					StopPrint(nullptr, StopPrintReason::userCancelled);
 					if (!wasSimulating)								// don't run any macro files or turn heaters off etc. if we were simulating before we stopped the print
 					{
-						// If cancel.g exists then run it and do nothing else
-						gb.SetState(GCodeState::cancelling);
-						if (DoFileMacro(gb, CANCEL_G, false, SystemHelperMacroCode))
-						{
-							pauseState = PauseState::cancelling;
-							break;
-						}
-						if (!DoFileMacro(gb, STOP_G, false, SystemHelperMacroCode))
-						{
-							reprap.GetHeat().SwitchOffAll(true);
-						}
+						pauseState = PauseState::cancelling;
+						gb.SetState(GCodeState::startingCancel);
 					}
 				}
 				else
@@ -1251,6 +1251,12 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 				if (pauseState == PauseState::pausing || pauseState == PauseState::resuming)
 				{
 					// ignore the resume request
+				}
+				else if (pauseState == PauseState::cancelling)
+				{
+					// The print has gone already. In SBC mode this M24 may have been sent before DSF knew that, and it would start a print that DSF does not have
+					reply.copy("Cannot print, because no file is selected!");
+					result = GCodeResult::error;
 				}
 				else
 				{

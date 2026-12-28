@@ -56,6 +56,7 @@ enum class GCodeState : uint8_t
 	resuming2,
 	resuming3,
 
+	startingCancel,
 	cancelling,
 
 	flashing1,

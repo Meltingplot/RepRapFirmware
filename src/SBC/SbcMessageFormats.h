@@ -215,7 +215,8 @@ struct AbortFileHeader
 {
 	uint8_t channel;
 	bool abortAll;
-	uint16_t padding;
+	bool jobCancelled;						// the user has cancelled the job, so this is not a failure (Meltingplot, was padding)
+	uint8_t padding;
 };
 
 struct FileHandleHeader

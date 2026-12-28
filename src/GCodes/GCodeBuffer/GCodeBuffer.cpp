@@ -164,6 +164,7 @@ void GCodeBuffer::Reset() noexcept
 	macroJustStarted = sendToSbc = messagePromptPending = messageAcknowledged = failedMacroPending = replyVoid = false;
 	abortFile = false;
 	abortAllFiles = false;
+	jobCancelled = false;
 	machineState->lastCodeFromSbc = machineState->macroStartedByCode = machineState->codeEpochValid = machineState->codeOfEndedConnection = false;
 #endif
 	cancelWait = false;
@@ -1259,7 +1260,8 @@ bool GCodeBuffer::PopState(bool withinSameFile) noexcept
 
 // Abort execution of any files or macros being executed
 // We now avoid popping the state if we were not executing from a file, so that if DWC or PanelDue is used to jog the axes before they are homed, we don't report stack underflow.
-void GCodeBuffer::AbortFile(bool abortAll) noexcept
+// If the files are aborted because the user has cancelled the job then set cancelled, so that the SBC does not take it for a failure
+void GCodeBuffer::AbortFile(bool abortAll, bool cancelled) noexcept
 {
 	if (machineState->DoingFile())
 	{
@@ -1283,7 +1285,8 @@ void GCodeBuffer::AbortFile(bool abortAll) noexcept
 		// Notify the SBC about the file(s) being closed
 		if (reprap.UsingSbcInterface())
 		{
-			abortAllFiles = abortAll;		// set this one first, because the SBC task acts on abortFile as soon as it is set
+			abortAllFiles = abortAll;		// set this one and the next one first, because the SBC task acts on abortFile as soon as it is set
+			jobCancelled = cancelled;
 			abortFile = true;
 			macroJustStarted = false;		// a macro that has just been started is closed too, so the next reply of the code below it is not a push message
 		}

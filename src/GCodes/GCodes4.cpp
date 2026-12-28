@@ -791,6 +791,18 @@ void GCodes::RunStateMachine(GCodeBuffer& gb, const StringRef& reply) noexcept
 		}
 		break;
 
+	case GCodeState::startingCancel:	// here when a paused or held print has been cancelled, need to execute cancel.g or stop.g
+		if (LockAllMovementSystemsAndWaitForStandstill(gb))		// a cancel out of a feed hold gets here while the motion still decelerates
+		{
+			// If cancel.g exists then run it and do nothing else
+			gb.SetState(GCodeState::cancelling);
+			if (!DoFileMacro(gb, CANCEL_G, false, SystemHelperMacroCode) && !DoFileMacro(gb, STOP_G, false, SystemHelperMacroCode))
+			{
+				reprap.GetHeat().SwitchOffAll(true);
+			}
+		}
+		break;
+
 	case GCodeState::cancelling:
 		if (LockAllMovementSystemsAndWaitForStandstill(gb))		// wait until cancel.g has completely finished
 		{
@@ -2133,6 +2145,11 @@ void GCodes::AbortMachineState(GCodeMachineState& machineState, MovementSystemNu
 	case GCodeState::flashing1:
 	case GCodeState::flashing2:
 		isFlashing = false;
+		break;
+
+	case GCodeState::startingCancel:
+	case GCodeState::cancelling:
+		pauseState = PauseState::notPaused;							// the print has gone already, and a frame that is discarded cannot reset this any more
 		break;
 
 	case GCodeState::processingEvent:

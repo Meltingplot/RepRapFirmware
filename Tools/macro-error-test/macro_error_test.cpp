@@ -344,7 +344,7 @@ public:
 
 	// Real text from GCodeBuffer.cpp
 	bool PopState(bool withinSameFile) noexcept;
-	void AbortFile(bool abortAll) noexcept;
+	void AbortFile(bool abortAll, bool cancelled = false) noexcept;
 	GCodeMachineState& CurrentFileMachineState() const noexcept;
 	void Diagnostics(const StringRef& reply) noexcept;
 
@@ -409,7 +409,7 @@ public:
 	bool IsSendRequested() const noexcept { return false; }
 	bool IsExecutingOnSbc() const noexcept { return false; }
 	void SetFinished(bool) noexcept { }
-	void FileAbortSent() noexcept { abortFile = false; }
+	void FileAbortSent() noexcept { abortFile = false; jobCancelled = false; }
 	void MessageAcknowledged(bool, bool, uint32_t, const ExpressionValue&) noexcept { }
 	void MessagePromptSent() noexcept { }
 	void MessageAcknowledgementSent() noexcept { }
@@ -444,6 +444,7 @@ public:
 	bool failedMacroPending = false;
 	bool connectionEndRecorded = false;
 	bool abortFile = false;
+	bool jobCancelled = false;
 	bool abortAllFiles = false;
 	bool macroJustStarted = false;
 };
