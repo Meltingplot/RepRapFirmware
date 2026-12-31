@@ -67,6 +67,7 @@ public:
 	virtual GCodeResult ReportDetails(const StringRef& reply) const noexcept = 0;
 
 	virtual float GetTemperature() const noexcept = 0;						// Get the current temperature and error status
+	virtual float GetMeanTemperature() const noexcept { return GetTemperature(); }	// Get the temperature to use when waiting for the target temperature
 	virtual float GetAveragePWM() const noexcept = 0;						// Return the running average PWM to the heater. Answer is a fraction in [0, 1].
 	virtual GCodeResult ResetFault(const StringRef& reply) noexcept = 0;	// Reset a fault condition - only call this if you know what you are doing
 	virtual void SwitchOff() noexcept;

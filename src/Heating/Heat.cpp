@@ -575,15 +575,31 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 		}
 
 		const PwmFrequency freq = gb.Seen('Q') ? min<PwmFrequency>(gb.GetPwmFrequency(), MaxHeaterPwmFrequency) : DefaultHeaterPwmFreq;
+		const float switchingPeriod = gb.Seen('W') ? gb.GetLimitedFValue('W', SlowHeaterSwitch::MinPeriod, SlowHeaterSwitch::MaxPeriod) : 0.0;
+		if (switchingPeriod > 0.0)
+		{
+			if (gb.Seen('Q'))
+			{
+				reply.copy("A heater can't have both a PWM frequency and a switching period");
+				return GCodeResult::error;
+			}
+#if SUPPORT_CAN_EXPANSION
+			if (board != CanInterface::GetCanAddress())
+			{
+				reply.copy("Only heaters on the main board can have a switching period");
+				return GCodeResult::error;
+			}
+#endif
+		}
 
 		WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);			// we are about to delete an object model object
 		WriteLocker lock(heatersLock);
 		DeleteObject(heaters[heater]);
 
 #if SUPPORT_CAN_EXPANSION
-		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater);
+		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater, switchingPeriod);
 #else
-		Heater * const newHeater = new LocalHeater(heater);
+		Heater * const newHeater = new LocalHeater(heater, switchingPeriod);
 #endif
 		const GCodeResult rslt = newHeater->ConfigurePortAndSensor(pinName.c_str(), freq, sensorNumber, ambientSensorNumber, reply);
 		if (Succeeded(rslt))
@@ -601,6 +617,12 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 	if (gb.Seen('T') || gb.Seen('B'))
 	{
 		reply.copy("Can't change sensor number of existing heater");
+		return GCodeResult::error;
+	}
+
+	if (gb.Seen('W'))
+	{
+		reply.copy("Can't change switching period of existing heater");
 		return GCodeResult::error;
 	}
 
@@ -660,7 +682,7 @@ bool Heat::HeaterAtSetTemperature(int heater, bool waitWhenCooling, float tolera
 		}
 		if (stat == HeaterStatus::active || stat == HeaterStatus::standby)
 		{
-			const float dt = h->GetTemperature();
+			const float dt = h->GetMeanTemperature();
 			const float target = (stat == HeaterStatus::active) ? h->GetActiveTemperature() : h->GetStandbyTemperature();
 			const bool cooling = h->IsCoolingDevice();
 			return (!cooling && target < TemperatureSoLowDontCare)

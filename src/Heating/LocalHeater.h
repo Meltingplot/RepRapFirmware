@@ -14,6 +14,7 @@
 
 #include "Heater.h"
 #include "FOPDT.h"
+#include "SlowHeaterSwitch.h"
 #include "TemperatureError.h"
 #include <Hardware/IoPorts.h>
 
@@ -26,7 +27,7 @@ class LocalHeater : public Heater
 	static const size_t NumPreviousTemperatures = 4;						// How many samples we average the temperature derivative over
 
 public:
-	explicit LocalHeater(unsigned int heaterNum) noexcept;
+	explicit LocalHeater(unsigned int heaterNum, float switchingPeriod = 0.0) noexcept;	// a nonzero switching period selects slow switching instead of PWM
 	~LocalHeater() override;
 
 	GCodeResult ConfigurePortAndSensor(const char *_ecv_array portName, PwmFrequency freq, unsigned int sn, int ambientSn, const StringRef& reply) override;
@@ -38,6 +39,7 @@ public:
 	GCodeResult ResetFault(const StringRef& reply) noexcept override;		// Reset a fault condition - only call this if you know what you are doing
 	float GetTemperature() const noexcept override;							// Get the latest temperature
 	float GetAveragePWM() const noexcept override;							// Return the running average PWM to the heater. Answer is a fraction in [0, 1].
+	float GetMeanTemperature() const noexcept override;						// Return the temperature without the ripple of slow switching
 	float GetAccumulator() const noexcept override;							// Return the integral accumulator
 	void Suspend(bool sus) noexcept override;								// Suspend the heater to conserve power or while doing Z probing
 	void SetFanFeedForwardPwm(float fanPwmChange) noexcept override;
@@ -77,6 +79,7 @@ private:
 	void UpdateHeaterMode(float targetTemperature) noexcept;	// Determine and if necessary change the current heater mode
 
 	PwmPort ports[MaxPortsPerHeater];							// The port(s) that drive the heater
+	SlowHeaterSwitch *_ecv_null const slowSwitch;				// Not null if the heater is switched slowly instead of using PWM
 	float temperature;											// The current temperature
 	float ambientTemperature;									// the temperature of the ambient sensor
 	float previousTemperatures[NumPreviousTemperatures]; 		// The temperatures of the previous NumDerivativeSamples measurements, used for calculating the derivative
