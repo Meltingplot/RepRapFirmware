@@ -189,6 +189,29 @@ TEST(TestHold)
 	{ Rig r(true, 95.0); r.bed.ambient = 95.0; HeatUpAndHold(r, 110.0, "in 95C"); }
 }
 
+TEST(TestHeatUp)
+{
+	// Full power until just before the target, and then no long wait for the plate: within 1.5C after that, at any time of the step period
+	const float steps[][2] = { { 60, 80 }, { 80, 90 }, { 90, 110 }, { 45, 60 }, { 20, 60 }, { 20, 110 } };
+	for (const auto& s : steps)
+	{
+		float low = 99.0, high = -99.0, worstTime = 0.0;
+		for (int phase = 0; phase < 20; ++phase)
+		{
+			Rig r; if (s[0] > 20.0) { r.Set(s[0]); } r.Run(1800 + phase);
+			r.Set(s[1]); r.RunUntil(s[1] - 4.0); CHECK(r.sumPwm >= r.numT - 1, "not at full power, %.2f", (double)(r.sumPwm/r.numT));
+			const float firstTime = r.numT * 0.25;
+			r.RunUntil(s[1] - 1.5); worstTime = std::max<float>(worstTime, firstTime + r.numT * 0.25);
+			r.ResetStats(); r.Run(900); low = std::min<float>(low, r.minT - s[1]); high = std::max<float>(high, r.maxT - s[1]);
+		}
+		printf("  %3.0f to %3.0fC: reached after %.0fs, then %+.2f..%+.2f\n", (double)s[0], (double)s[1], (double)worstTime, (double)low, (double)high);
+		CHECK(low >= -1.7 && high <= 1.5, "deviation");
+	}
+	// Once the heater has been off, its old holding power must not count
+	Rig r; r.Set(110.0); r.Run(3600); heater->SwitchOff(); r.Run(18000); r.Set(60.0); r.RunUntil(58.5);
+	r.ResetStats(); r.Run(900); printf("  60C after 110C and off: %+.2f..%+.2f\n", (double)(r.minT - 60.0), (double)(r.maxT - 60.0)); CHECK(r.minT >= 58.3 && r.maxT <= 61.5, "deviation");
+}
+
 TEST(TestWrongModel)
 {
 	const float beds[][2] = { { 1.3, 1.0 }, { 0.8, 1.0 }, { 1.0, 1.4 }, { 1.3, 1.4 } };
@@ -201,6 +224,28 @@ TEST(TestWrongModel)
 	{ Rig r; r.M307(1.0, 0, 0.142, 0.091, 2.5); HeatUpAndHold(r, 110.0, "R0.142 K0.091 D2.5"); }
 	{ Rig r(false); HeatUpAndHold(r, 60.0, "bed like the model"); HeatUpAndHold(r, 110.0, "bed like the model"); }
 	{ Rig r(false); r.bed.coolingRate *= 1.4; HeatUpAndHold(r, 110.0, "like the model, loss 140%"); }
+}
+
+TEST(TestStability)
+{
+	// Two hours with more or less power and loss than the model says. Look at the second hour.
+	for (float power : { 0.8f, 1.0f, 1.2f, 1.4f })
+	{
+		float worst = 0.0;
+		for (float loss : { 0.7f, 1.0f, 1.4f })
+		{
+			for (float start : { 20.0f, 60.0f, 100.0f })
+			{
+				for (float rise : { 2.5f, 12.0f })
+				{
+					Rig r(true, start); r.bed.heatingRate *= power; r.bed.coolingRate *= loss; r.Set(start + rise); r.Run(3600); r.ResetStats(); r.Run(3600);
+					worst = std::max<float>(worst, std::max<float>(r.maxT - start - rise, start + rise - r.minT));
+				}
+			}
+		}
+		printf("  power %.0f%%: deviation up to %.2f\n", (double)(power * 100.0), (double)worst);
+		CHECK(worst <= 1.2, "not stable");
+	}
 }
 
 TEST(TestDisturbance)
@@ -252,7 +297,7 @@ TEST(TestRestlessControl)
 			const int level = ToLevel(PwmPort::portValue); sum += (level - last) * (level - last); last = level;
 		}
 		printf("  setpoint changed every %.0fs: %.2f steps squared per 10s\n", (double)halfPeriod, (double)(sum/360.0));
-		CHECK(sum <= 360 + 12 + 9 + 9, "%d", sum);
+		CHECK(sum <= 360 + 30 + 9 + 9, "%d", sum);
 	}
 }
 
@@ -396,7 +441,7 @@ int main(int argc, char **argv)
 
 	const struct { const char *name; void (*f)(); } tests[] =
 	{
-		{ "Hold", TestHold }, { "WrongModel", TestWrongModel }, { "Disturbance", TestDisturbance }, { "SetpointChanges", TestSetpointChanges }, { "RestlessControl", TestRestlessControl }, { "CoolDown", TestCoolDown },
+		{ "Hold", TestHold }, { "HeatUp", TestHeatUp }, { "WrongModel", TestWrongModel }, { "Stability", TestStability }, { "Disturbance", TestDisturbance }, { "SetpointChanges", TestSetpointChanges }, { "RestlessControl", TestRestlessControl }, { "CoolDown", TestCoolDown },
 		{ "Suspend", TestSuspend }, { "SwitchOffIsImmediate", TestSwitchOffIsImmediate }, { "NoFalseFaults", TestNoFalseFaults }, { "FaultDetection", TestFaultDetection },
 		{ "Tuning", TestTuning }, { "Replies", TestReplies },
 	};

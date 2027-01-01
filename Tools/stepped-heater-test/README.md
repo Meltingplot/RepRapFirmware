@@ -12,9 +12,13 @@ The PID controller is the normal one. What is different in `LocalHeater` for suc
 - `GetSteppedPwm` is a filter behind the PID. It takes the mean of the PID output over 10 seconds and produces it in the next 10 seconds with two
   neighbouring steps, so steady control has one change of the power per period.
 - The filter also counts the recent changes, as a simple replacement for a flickermeter. A change by n steps costs n * n periods, and one
-  period is paid back per period. Above 12 periods the next increase of the power waits. A decrease never waits. Normal heating up and holding don't get there.
-- The filter adds delay, so the PID works more gently: kP as if the dead time was three periods longer, 60% of the integral gain, no
-  integration more than 3C away from the target while the temperature moves towards it, and no faster gains for heating up.
+  period is paid back per period. Above 30 periods the next increase of the power waits. A decrease never waits. Normal heating up and holding don't get
+  there. With only 12 periods the waiting made the control unstable in some cases.
+- The filter adds delay, so the PID works more gently: kP as if the dead time was three periods longer, and no faster gains for heating up.
+- For a higher setpoint the heater runs at full power until the normal PID for heating up would reduce it, which is about 2C before the target. The
+  sensor is at the heater mat, and the plate on it is still colder then and takes a lot of power. How much is known from the heating rate at full power,
+  which has fallen by then. This power is added to the PID output, and it decays with a time constant of 200 seconds while the plate warms up.
+  After a small step of 2 to 5C the temperature may drop back by 2 to 4C, because the heating rate can't be measured in such a short time.
 - The heating rate is only checked at full power. Near the target, at low power, the check raised false faults.
 
 Switching off, faults and `Suspend` write the port directly and don't wait for the filter. A setpoint that is lowered takes up to 20 seconds to reduce the power.

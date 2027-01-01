@@ -101,6 +101,8 @@ void LocalHeater::ResetHeater() noexcept
 	stepPwmSum = stepPwm = 0.0;
 	stepSamples = stepHighSamples = 0;
 	flickerDebt = 0;
+	soakPwm = 0.0;
+	heatingUp = false;
 	stepHighFirst = false;
 	lowPowerStep = powerStep = 0;
 	heaterExcursionFaultCount = 0;
@@ -253,6 +255,13 @@ void LocalHeater::UpdateHeaterMode(float targetTemperature) noexcept
 	const HeaterMode newMode = (temperature + TemperatureCloseEnough < targetTemperature) ? HeaterMode::heating
 					: (temperature > targetTemperature + TemperatureCloseEnough) ? HeaterMode::cooling
 						: HeaterMode::stable;
+	if (stepped && newMode == HeaterMode::heating && !heatingUp)
+	{
+		TaskCriticalSectionLocker lock;
+		startPwm = (mode == HeaterMode::off) ? 0.0 : min<float>(iAccumulator + soakPwm, 1.0);
+		soakPwm = heatingRate = highestHeatingRate = 0.0;
+		heatingUp = true;
+	}
 	if (newMode != mode)
 	{
 		// The Heat task can preempt the GCodes task that calls this, so lock out the Heat task while we update multiple variables
@@ -505,16 +514,40 @@ void LocalHeater::Spin() noexcept
 					PidParameters params = GetModel().GetPidParameters(inLoadMode && !stepped);
 					if (stepped)
 					{
-						// The step periods add to the dead time. In simulations with the bed of the CHX350, three periods and the longer integration time gave the least overshoot and ripple.
+						// The step periods add to the dead time. In simulations with the bed of the CHX350, three periods gave the least overshoot and ripple.
 						constexpr float stepDeadTime = 3 * StepPeriodSamples * HeatSampleIntervalMillis * MillisToSeconds;
 						params.kP *= GetModel().GetDeadTime()/(GetModel().GetDeadTime() + stepDeadTime);
-						params.recipTi *= 0.6;
+						soakPwm *= 1.0 - (HeatSampleIntervalMillis * MillisToSeconds)/SoakTimeConstant;
 					}
 
 					// If the P and D terms together demand that the heater is full on or full off, disregard the I term
 					const float errorMinusDterm = error - (params.tD * derivative);
-					const float pPlusD = params.kP * errorMinusDterm;
 					const float expectedActualPwm = GetModel().EstimateRequiredPwm(temperature - ambientTemperature, lastFanPwm, currentVoltage, lastExtrusionPwmBoost);
+					if (heatingUp)
+					{
+						// Heat up at full power until the normal PID for heating up would reduce the power
+						if (mode == HeaterMode::heating && GetModel().GetPidParameters(false).kP * errorMinusDterm + expectedActualPwm > GetModel().GetMaxPwm())
+						{
+							if (lastPwm >= 1.0)
+							{
+								heatingRate += (derivative - heatingRate) * 0.4;		// the reading has a coarse resolution
+								highestHeatingRate = max<float>(highestHeatingRate, heatingRate);
+							}
+						}
+						else
+						{
+							heatingUp = false;
+							if (highestHeatingRate > 0.0)
+							{
+								// The sensor is at the heater, and the bed plate is still colder and takes a lot of power. So the heating rate at full power has fallen.
+								// From that we know the power that holds the temperature now. What is more than the model expects goes down while the plate warms up.
+								const float holdingPwm = 1.0 - (1.0 - startPwm) * heatingRate/highestHeatingRate;
+								iAccumulator = constrain<float>(expectedActualPwm, 0.0, 1.0);
+								soakPwm = max<float>(holdingPwm - iAccumulator, 0.0);
+							}
+						}
+					}
+					const float pPlusD = (heatingUp) ? 1.0 : (params.kP * errorMinusDterm) + soakPwm;
 					if (pPlusD + expectedActualPwm > GetModel().GetMaxPwm())
 					{
 						lastPwm = GetModel().GetMaxPwm();
@@ -531,13 +564,9 @@ void LocalHeater::Spin() noexcept
 					else
 					{
 						TaskCriticalSectionLocker lock;					// avoid a race with tasks that implement feedforward
-						// With the low gains of a stepped heater, don't let the I term wind up while the temperature is still on its way to the target
-						if (!stepped || inLoadMode || error * derivative <= 0.0)
-						{
-							iAccumulator = constrain<float>
-											(iAccumulator + (error * params.kP * params.recipTi * (HeatSampleIntervalMillis * MillisToSeconds)),
-												0.0, GetModel().GetMaxPwm());
-						}
+						iAccumulator = constrain<float>
+										(iAccumulator + (error * params.kP * params.recipTi * (HeatSampleIntervalMillis * MillisToSeconds)),
+											0.0, GetModel().GetMaxPwm());
 						lastPwm = constrain<float>(pPlusD + iAccumulator, 0.0, GetModel().GetMaxPwm());
 					}
 
@@ -660,7 +689,7 @@ float LocalHeater::GetSteppedPwm(float pwm) noexcept
 {
 	stepPwmSum += pwm;
 	++stepSamples;
-	const bool leavingLimit = (stepPwm >= 1.0 && pwm < 1.0) || (stepPwm <= 0.0 && pwm > 0.0);		// don't wait for the end of the period in these cases
+	const bool leavingLimit = (stepPwm >= 1.0 && pwm < 1.0) || (stepPwm <= 0.0 && pwm > 0.0) || (stepPwm < 1.0 && heatingUp);	// don't wait for the end of the period in these cases
 	if (leavingLimit || stepSamples >= StepPeriodSamples)
 	{
 		stepPwm = (leavingLimit) ? pwm : stepPwmSum/stepSamples;
