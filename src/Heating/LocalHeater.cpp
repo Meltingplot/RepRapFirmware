@@ -684,10 +684,10 @@ float LocalHeater::GetSteppedPwm(float pwm) noexcept
 {
 	stepPwmSum += pwm;
 	++stepSamples;
-	const bool leavingLimit = (stepPwm >= 1.0 && pwm < 1.0) || (stepPwm <= 0.0 && pwm > 0.0);	// don't wait for the end of the period in these cases
-	if (leavingLimit || stepSamples >= StepPeriodSamples)
+	const bool startNow = ((stepPwm >= 1.0) != (pwm >= 1.0)) || (stepPwm <= 0.0 && pwm > 0.0);	// don't wait for the end of the period in these cases
+	if (startNow || stepSamples >= StepPeriodSamples)
 	{
-		stepPwm = (leavingLimit) ? pwm : stepPwmSum/stepSamples;
+		stepPwm = (startNow) ? pwm : stepPwmSum/stepSamples;
 		stepHighFirst = (outputStep > stepPwm * NumPowerSteps);				// start with the present step if we can
 		stepPwmSum = 0.0;
 		stepSamples = 0;

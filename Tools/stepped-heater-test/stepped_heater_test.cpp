@@ -236,7 +236,7 @@ TEST(TestHeatUp)
 		for (int phase = 0; phase < 20; ++phase)
 		{
 			Rig r; if (s[0] > 20.0) { r.Set(s[0]); } r.Run(1800 + phase);
-			r.Set(s[1]); r.RunUntil(s[1] - 4.0); CHECK(r.sumPwm >= r.numT - 41, "not at full power, %.1fs", (double)((r.numT - r.sumPwm) * 0.25));		// the step period may have to end first
+			r.Set(s[1]); r.RunUntil(s[1] - 4.0); CHECK(r.sumPwm >= r.numT - 1, "not at full power, %.1fs", (double)((r.numT - r.sumPwm) * 0.25));
 			const float firstTime = r.numT * 0.25;
 			r.RunUntil(s[1] - 1.5); worstTime = std::max<float>(worstTime, firstTime + r.numT * 0.25);
 			r.ResetStats(); r.Run(900); low = std::min<float>(low, r.minT - s[1]); high = std::max<float>(high, r.maxT - s[1]);
