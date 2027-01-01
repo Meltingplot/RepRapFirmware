@@ -44,8 +44,8 @@ static bool tuningCycleComplete;
 
 // Member functions and constructors
 
-LocalHeater::LocalHeater(unsigned int heaterNum, float switchingPeriod) noexcept
-	: Heater(heaterNum), slowSwitch((switchingPeriod > 0.0) ? new SlowHeaterSwitch(switchingPeriod) : nullptr), mode(HeaterMode::off)
+LocalHeater::LocalHeater(unsigned int heaterNum, float power) noexcept
+	: Heater(heaterNum), slowSwitch((SlowHeaterSwitch::IsNeeded(power)) ? new SlowHeaterSwitch(power) : nullptr), mode(HeaterMode::off)
 {
 	LocalHeater::ResetHeater();
 	SetHeater(0.0);							// set up the pin even if the heater is not enabled (for PCCB)
@@ -153,7 +153,7 @@ GCodeResult LocalHeater::SetPwmFrequency(PwmFrequency freq, const StringRef& rep
 {
 	if (slowSwitch != nullptr)
 	{
-		reply.printf("Heater %u has a switching period, so it can't have a PWM frequency", GetHeaterNumber());
+		reply.printf("Heater %u is switched slowly because of its power, so it can't have a PWM frequency", GetHeaterNumber());
 		return GCodeResult::error;
 	}
 
@@ -321,7 +321,7 @@ GCodeResult LocalHeater::UpdateRemoteModel(const StringRef& reply) noexcept
 	{
 		SwitchOff();
 		model.Reset();
-		reply.printf("Heater %u disabled: a heater with a switching period can't have a PWM limit or reverse control", GetHeaterNumber());
+		reply.printf("Heater %u disabled: a heater that is switched slowly can't have a PWM limit or reverse control", GetHeaterNumber());
 		return GCodeResult::error;
 	}
 	return GCodeResult::ok;
@@ -680,7 +680,7 @@ GCodeResult LocalHeater::StartAutoTune(const StringRef& reply, bool seenA, float
 
 	if (slowSwitch != nullptr && tuningPwm < 1.0)
 	{
-		reply.printf("heater %u has a switching period, so it can only be tuned at full PWM", GetHeaterNumber());
+		reply.printf("heater %u is switched slowly because of its power, so it can only be tuned at full PWM", GetHeaterNumber());
 		return GCodeResult::error;
 	}
 

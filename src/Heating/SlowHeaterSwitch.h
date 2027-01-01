@@ -15,9 +15,12 @@
 class SlowHeaterSwitch
 {
 public:
-	static constexpr float MinPeriod = 5.0, MaxPeriod = 120.0;				// seconds
+	static constexpr float MaxPower = 2100.0;								// watts. More power would need a period of more than 2 minutes.
 
-	explicit SlowHeaterSwitch(float periodSeconds) noexcept;
+	// Return true if a heater of this power (in watts, zero if not known) causes enough flicker to need slow switching
+	static constexpr bool IsNeeded(float power) noexcept { return power >= MinPower; }
+
+	explicit SlowHeaterSwitch(float power) noexcept;
 
 	// Decide whether the heater should be on. expectedPwm is what the model says is needed to hold the target temperature.
 	bool Control(uint32_t now, float temperature, float derivative, float target, float temperatureLimit, float expectedPwm, float heatingRate, float deadTime) noexcept;
@@ -34,6 +37,10 @@ public:
 private:
 	enum class Phase : uint8_t { stopped, heating, cooling, holding };
 
+	static constexpr float MinPower = 200.0;								// below this Pst is less than 0.6 at any switching frequency: the eye is most sensitive to 1052 changes/min, where 0.276% gives Pst 1
+	static constexpr float MinPeriod = 5.0;									// seconds
+	static constexpr float MaxFlicker = 0.576;								// the Pst that we choose the period for. The limit of Plt is 0.65, and the formula is only good to 10%.
+
 	static constexpr uint32_t Window = 600 * 1000;							// EN 61000-3-3 observes the short term flicker for 10 minutes
 	static constexpr uint32_t MinPhaseTime = 2000;							// shorter on and off phases are carried into the next period
 	static constexpr size_t MaxSwitchOns = Window/(uint32_t)(MinPeriod * 1000);
@@ -41,12 +48,14 @@ private:
 	static constexpr float MaxUndershoot = 6.0;								// return to continuous heating if we are this much too cold
 	static constexpr float LimitMargin = 1.0;								// how far we stay below the temperature at which a heater monitor triggers
 
+	static float GetFlickerTime(float power) noexcept;
 	size_t GetMaxSwitchOns() const noexcept { return (Window + period - 1)/period; }
 	uint32_t GetSwitchOnTime(size_t age) const noexcept { return switchOnTimes[(nextSwitchOn + MaxSwitchOns - 1 - age) % MaxSwitchOns]; }
 	bool CanSwitchOn(uint32_t now) const noexcept;
 	void Learn(float target, float expectedPwm, float heatingRate) noexcept;
 	void StartPeriod(uint32_t now, float pwm) noexcept;
 
+	const float flickerTime;												// seconds of flicker impression time per switch-on and the switch-off that follows
 	const uint32_t period;													// milliseconds
 	uint32_t periodStart = 0;
 	uint32_t onTime = 0;													// how long the heater is on in this period

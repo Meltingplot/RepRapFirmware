@@ -73,13 +73,13 @@ struct Rig
 	bool tuning = false;
 	float minT, maxT, sumT, sumPwm; uint32_t numT;
 
-	explicit Rig(float period = 67.0, uint32_t maxOns = 9) : maxOnsPerWindow(maxOns)
+	explicit Rig(float power = 1760.0, uint32_t maxOns = 9) : maxOnsPerWindow(maxOns)
 	{
 		now += 10000000; lastEdge = now - 10000000;
 		faultText.clear(); messages.clear(); sensorFails = false; sensorTemperature = 20.0;
 		PwmPort::portValue = 0.0;
 		String<StringLength256> reply;
-		heater = new LocalHeater(0, period);
+		heater = new LocalHeater(0, power);
 		heater->ConfigurePortAndSensor("out7", 250, 0, -1, reply.GetRef());
 		heater->SetAsBedHeater();
 		M307(1.0);
@@ -190,12 +190,12 @@ TEST(TestWrongModel)
 
 TEST(TestOtherPeriods)
 {
-	{ Rig r(7.0, 86); r.Set(85.0); r.Run(1800); r.ResetStats(); r.Run(3600); Report("85C period 7s", r, 85.0); CHECK(fabsf(r.Mean() - 85.0) <= 0.5, "mean"); }
-	{ Rig r(5.0, 120); r.Set(60.0); r.Run(1800); r.ResetStats(); r.Run(3600); Report("60C period 5s", r, 60.0); CHECK(fabsf(r.Mean() - 60.0) <= 0.5, "mean"); }
+	{ Rig r(880.0, 83); r.Set(85.0); r.Run(1800); r.ResetStats(); r.Run(3600); Report("85C 880W", r, 85.0); CHECK(fabsf(r.Mean() - 85.0) <= 0.5, "mean"); }
+	{ Rig r(300.0, 120); r.Set(60.0); r.Run(1800); r.ResetStats(); r.Run(3600); Report("60C 300W", r, 60.0); CHECK(fabsf(r.Mean() - 60.0) <= 0.5, "mean"); }
 	{ // On for more than 10 minutes, then off and on at once: the pause is still at least 2s
 		Rig r; r.bed.heatingRate = 0.12; r.Set(110.0); r.Run(700); CHECK(PwmPort::portValue == 1.0, "not on"); r.checkOnTime = false; heater->SwitchOff(); r.Tick(); r.Set(110.0); r.Run(60); CHECK(PwmPort::portValue == 1.0, "not on again");
 	}
-	{ Rig r(120.0, 5); r.Set(60.0); r.Run(1800); r.ResetStats(); r.Run(3600); Report("60C period 120s", r, 60.0); CHECK(fabsf(r.Mean() - 60.0) <= 0.5, "mean"); }
+	{ Rig r(2100.0, 6); r.Set(60.0); r.Run(1800); r.ResetStats(); r.Run(3600); Report("60C 2100W", r, 60.0); CHECK(fabsf(r.Mean() - 60.0) <= 0.5, "mean"); }
 }
 
 TEST(TestFanDisturbance)
@@ -270,22 +270,22 @@ TEST(TestMonitorLimit)
 TEST(TestFaultDetection)
 {
 	// Mat fails while heating up, and while holding: detected as with PWM
-	for (float period : { 0.0f, 67.0f })
+	for (float watts : { 0.0f, 1760.0f })
 	{
 		{
-			Rig r(period, 10000); r.Set(110.0); r.expectFault = true; if (period == 0.0f) { r.tuning = true; }
+			Rig r(watts, 10000); r.Set(110.0); r.expectFault = true; if (watts == 0.0f) { r.tuning = true; }
 			for (int i = 0; i < 400; ++i) { r.Tick(); }
 			r.bed.heatingRate = 0.0; const uint32_t t0 = now;
 			while (faultText.empty() && now - t0 < 3600000) { r.Tick(); }
-			printf("  period %2.0f: failed mat detected after %us while heating (%s)\n", (double)period, (now - t0)/1000, faultText.c_str());
+			printf("  %4.0fW: failed mat detected after %us while heating (%s)\n", (double)watts, (now - t0)/1000, faultText.c_str());
 			CHECK(!faultText.empty() && now - t0 < 60000, "too late");
 		}
-		if (period != 0.0)
+		if (watts != 0.0)
 		{
-			Rig r(period, 10000); r.Set(110.0); r.Run(1800); r.expectFault = true;
+			Rig r(watts, 10000); r.Set(110.0); r.Run(1800); r.expectFault = true;
 			r.bed.heatingRate = 0.0; const uint32_t t0 = now;
 			while (faultText.empty() && now - t0 < 3600000) { r.Tick(); }
-			printf("  period %2.0f: failed mat detected after %us while holding (%s)\n", (double)period, (now - t0)/1000, faultText.c_str());
+			printf("  %4.0fW: failed mat detected after %us while holding (%s)\n", (double)watts, (now - t0)/1000, faultText.c_str());
 			CHECK(!faultText.empty() && now - t0 < 300000, "too late");
 		}
 	}
@@ -312,10 +312,26 @@ TEST(TestReplies)
 	Rig r; r.Set(60.0); r.Run(1800);
 	String<StringLength256> reply;
 	heater->ReportDetails(reply.GetRef()); printf("  %s\n", reply.c_str());
-	CHECK(strstr(reply.c_str(), "period 67.0s") != nullptr && strstr(reply.c_str(), "limit 9") != nullptr, "%s", reply.c_str());
+	CHECK(strstr(reply.c_str(), "period 67.1s") != nullptr && strstr(reply.c_str(), "limit 9, estimated Pst 0.58") != nullptr, "%s", reply.c_str());
 	CHECK(PwmPort::portFrequency == 0, "the port has a PWM frequency");
 	CHECK(heater->SetPwmFrequency(100, reply.GetRef()) == GCodeResult::error && PwmPort::portFrequency == 0, "Q accepted");
 	CHECK(r.M307(1.0, 1.0) == GCodeResult::error, "reverse control accepted");
+}
+
+TEST(TestPower)
+{
+	// The period follows from the power. A heater without W or with little power uses PWM as before.
+	const struct { float power; const char *period; } cases[] = { { 0, nullptr }, { 40, nullptr }, { 199, nullptr }, { 200, "period 5.0s" }, { 880, "period 7.3s" }, { 1760, "period 67.1s" }, { 2100, "period 118.0s" } };
+	for (const auto& c : cases)
+	{
+		String<StringLength256> reply;
+		LocalHeater h(0, c.power);
+		h.ConfigurePortAndSensor("out7", 250, 0, -1, reply.GetRef());
+		h.ReportDetails(reply.GetRef());
+		CHECK((PwmPort::portFrequency == 0) == (c.period != nullptr), "%.0fW: frequency %u", (double)c.power, (unsigned int)PwmPort::portFrequency);
+		CHECK((c.period != nullptr) ? strstr(reply.c_str(), c.period) != nullptr : strstr(reply.c_str(), "period") == nullptr, "%.0fW: %s", (double)c.power, reply.c_str());
+		CHECK((h.SetPwmFrequency(100, reply.GetRef()) == GCodeResult::ok) == (c.period == nullptr), "%.0fW: Q", (double)c.power);
+	}
 }
 
 TEST(TestWaiting)
@@ -340,7 +356,7 @@ int main(int argc, char **argv)
 		{ "Hold", TestHold }, { "WrongModel", TestWrongModel }, { "OtherPeriods", TestOtherPeriods }, { "FanDisturbance", TestFanDisturbance },
 		{ "SetpointChanges", TestSetpointChanges }, { "Suspend", TestSuspend }, { "SwitchOffIsImmediate", TestSwitchOffIsImmediate },
 		{ "MonitorLimit", TestMonitorLimit }, { "FaultDetection", TestFaultDetection }, { "Tuning", TestTuning }, { "Replies", TestReplies },
-		{ "Waiting", TestWaiting },
+		{ "Power", TestPower }, { "Waiting", TestWaiting },
 	};
 	for (const auto& t : tests)
 	{

@@ -4,9 +4,21 @@
 
 #include "SlowHeaterSwitch.h"
 
-SlowHeaterSwitch::SlowHeaterSwitch(float periodSeconds) noexcept
-	: period((uint32_t)lrintf(periodSeconds * SecondsToMillis))
+// EN 61000-3-3 estimates Pst as (sum of the flicker impression times in the window/window)^(1/3.2)
+static constexpr float FlickerExponent = 3.2;
+
+SlowHeaterSwitch::SlowHeaterSwitch(float power) noexcept
+	: flickerTime(GetFlickerTime(power)),
+	  period((uint32_t)lrintf(max<float>(flickerTime/powf(MaxFlicker, FlickerExponent), MinPeriod) * SecondsToMillis))
 {
+}
+
+// Return the flicker impression time in seconds of switching on and off once
+/*static*/ float SlowHeaterSwitch::GetFlickerTime(float power) noexcept
+{
+	constexpr float ReferenceResistance = 0.4, MainsVoltage = 230.0;		// one phase to neutral. The load is resistive, so the reactance hardly matters.
+	const float voltageChangePercent = 100.0 * ReferenceResistance * power/(MainsVoltage * MainsVoltage);
+	return 2 * 2.3 * powf(voltageChangePercent, FlickerExponent);
 }
 
 bool SlowHeaterSwitch::Control(uint32_t now, float temperature, float derivative, float target, float temperatureLimit, float expectedPwm, float heatingRate, float deadTime) noexcept
@@ -148,7 +160,9 @@ void SlowHeaterSwitch::AppendDetails(const StringRef& reply) const noexcept
 	{
 		++count;
 	}
-	reply.catf(" switching period %.1fs, switched on %u times in the last 600s (limit %u)", (double)((float)period * MillisToSeconds), count, GetMaxSwitchOns());
+	const float flicker = powf((float)count * flickerTime * (SecondsToMillis/(float)Window), 1.0/FlickerExponent);
+	reply.catf(" switching period %.1fs, switched on %u times in the last 600s (limit %u, estimated Pst %.2f)",
+				(double)((float)period * MillisToSeconds), count, GetMaxSwitchOns(), (double)flicker);
 	if (count >= 2)
 	{
 		reply.catf(", last two %.1fs apart", (double)((float)(GetSwitchOnTime(0) - GetSwitchOnTime(1)) * MillisToSeconds));

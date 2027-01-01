@@ -575,18 +575,18 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 		}
 
 		const PwmFrequency freq = gb.Seen('Q') ? min<PwmFrequency>(gb.GetPwmFrequency(), MaxHeaterPwmFrequency) : DefaultHeaterPwmFreq;
-		const float switchingPeriod = gb.Seen('W') ? gb.GetLimitedFValue('W', SlowHeaterSwitch::MinPeriod, SlowHeaterSwitch::MaxPeriod) : 0.0;
-		if (switchingPeriod > 0.0)
+		const float power = gb.Seen('W') ? gb.GetLimitedFValue('W', 1.0, SlowHeaterSwitch::MaxPower) : 0.0;
+		if (SlowHeaterSwitch::IsNeeded(power))
 		{
 			if (gb.Seen('Q'))
 			{
-				reply.copy("A heater can't have both a PWM frequency and a switching period");
+				reply.copy("A heater of this power is switched slowly, so it can't have a PWM frequency");
 				return GCodeResult::error;
 			}
 #if SUPPORT_CAN_EXPANSION
 			if (board != CanInterface::GetCanAddress())
 			{
-				reply.copy("Only heaters on the main board can have a switching period");
+				reply.copy("A heater of this power is switched slowly, so it must be on the main board");
 				return GCodeResult::error;
 			}
 #endif
@@ -597,9 +597,9 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 		DeleteObject(heaters[heater]);
 
 #if SUPPORT_CAN_EXPANSION
-		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater, switchingPeriod);
+		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater, power);
 #else
-		Heater * const newHeater = new LocalHeater(heater, switchingPeriod);
+		Heater * const newHeater = new LocalHeater(heater, power);
 #endif
 		const GCodeResult rslt = newHeater->ConfigurePortAndSensor(pinName.c_str(), freq, sensorNumber, ambientSensorNumber, reply);
 		if (Succeeded(rslt))
@@ -622,7 +622,7 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 
 	if (gb.Seen('W'))
 	{
-		reply.copy("Can't change switching period of existing heater");
+		reply.copy("Can't change power of existing heater");
 		return GCodeResult::error;
 	}
 
