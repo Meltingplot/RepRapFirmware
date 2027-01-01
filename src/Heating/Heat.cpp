@@ -78,6 +78,7 @@ extern "C" [[noreturn]] void HeaterTaskStart(void * pvParameters) noexcept
 
 // Macro to build a standard lambda function that includes the necessary type conversions
 #define OBJECT_MODEL_FUNC(...)					OBJECT_MODEL_FUNC_BODY(Heat, __VA_ARGS__)
+#define OBJECT_MODEL_FUNC_IF(_condition, ...)	OBJECT_MODEL_FUNC_IF_BODY(Heat, _condition, __VA_ARGS__)
 #define OBJECT_MODEL_ARRAY_COUNT(_value)		OBJECT_MODEL_ARRAY_COUNT_BODY(Heat, _value)
 #define OBJECT_MODEL_ARRAY_VALUE(...)			OBJECT_MODEL_ARRAY_VALUE_BODY(Heat, __VA_ARGS__)
 
@@ -144,9 +145,10 @@ constexpr ObjectModelTableEntry Heat::objectModelTable[] =
 	{ "coldExtrudeTemperature",	OBJECT_MODEL_FUNC((self->coldExtrude) ? 0.0f : self->extrusionMinTemp, 1),		ObjectModelEntryFlags::none },
 	{ "coldRetractTemperature", OBJECT_MODEL_FUNC((self->coldExtrude) ? 0.0f : self->retractionMinTemp, 1),		ObjectModelEntryFlags::none },
 	{ "heaters",				OBJECT_MODEL_FUNC_ARRAY(2),														ObjectModelEntryFlags::live },
+	{ "mainsFrequency",			OBJECT_MODEL_FUNC_IF(self->mainsSync.IsLocked(), self->mainsSync.GetMainsFrequency(), 2),	ObjectModelEntryFlags::liveNotPanelDue },
 };
 
-constexpr uint8_t Heat::objectModelTableDescriptor[] = { 1, 7 };
+constexpr uint8_t Heat::objectModelTableDescriptor[] = { 1, 8 };
 
 DEFINE_GET_OBJECT_MODEL_TABLE(Heat)
 
