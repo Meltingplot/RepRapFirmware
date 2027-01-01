@@ -27,7 +27,7 @@ class LocalHeater : public Heater
 	static const size_t NumPreviousTemperatures = 4;						// How many samples we average the temperature derivative over
 
 public:
-	explicit LocalHeater(unsigned int heaterNum, float power = 0.0) noexcept;	// power in watts if known. A powerful heater is switched slowly instead of using PWM.
+	explicit LocalHeater(unsigned int heaterNum, const MainsLoad& load = MainsLoad()) noexcept;	// a heater that causes flicker is switched slowly instead of using PWM
 	~LocalHeater() override;
 
 	GCodeResult ConfigurePortAndSensor(const char *_ecv_array portName, PwmFrequency freq, unsigned int sn, int ambientSn, const StringRef& reply) override;

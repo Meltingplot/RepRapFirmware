@@ -1,11 +1,18 @@
 # Slow heater switching host test
 
-`W` in `M950 H0 C"out7" T0 W1760` is the power of the heater in watts (up to 2100). From 200W the heater is switched slowly instead of
-being driven by PWM, to limit the flicker of a mains heater: on at most once per period. The period follows from the power by the
-formula of EN 61000-3-3 for 230V on one phase, and is at least 5 seconds: 67 seconds at 1760W, 7 seconds at 880W. The port is then a
-plain digital output, `Q` can't be given, the heater must be on the main board, and its model needs `S1` and no reverse control.
-`M950 H0` reports the period, the switch-ons of the last 600 seconds and the estimated Pst. Below 200W, or without `W`, the heater uses
-PWM as before. Every heater is looked at alone: heaters on the same phase add up, which the firmware doesn't know.
+`M950 H0 C"out7" T0 W1760:230:0.4:1` gives the power of a mains heater in watts, and optionally the mains voltage (default 230), the
+mains impedance in ohms (default 0.4, the resistance of the reference impedance of EN 61000-3-3 for one phase to neutral) and the phase
+(default 1; 1, 2 or 3, or two digits like 12 for a heater between two phases). A heater that changes the voltage by 0.151% or more (200W
+with the defaults) is switched slowly instead of being driven by PWM, to limit the flicker: on at most once per period. The period
+follows from the voltage change by the formula of EN 61000-3-3 and is at least 5 seconds: 67 seconds at 1760W, 7 seconds at 880W.
+
+The flicker of heaters on the same phase adds up. They all get the sum of their periods as the period, and while they hold the
+temperature they are switched at least 1 second apart. A heater that would need a period of more than 120 seconds is refused. Heaters
+without `W`, or below the limit, are not counted.
+
+The port of a slowly switched heater is a plain digital output, `Q` can't be given, the heater must be on the main board, and its model
+needs `S1` and no reverse control. `M950 H0` reports the phase, the period, the switch-ons of the last 600 seconds and the estimated Pst
+of this heater alone.
 
 This test compiles the real `src/Heating/LocalHeater.cpp`, `SlowHeaterSwitch.cpp`, `Heater.cpp`, `HeaterMonitor.cpp` and `FOPDT.cpp`
 on a PC and runs `LocalHeater::Spin` against a simulated bed (first order with dead time, the `M307` values of the CHX350). `shim/`

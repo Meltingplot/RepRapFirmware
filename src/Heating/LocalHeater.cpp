@@ -44,8 +44,8 @@ static bool tuningCycleComplete;
 
 // Member functions and constructors
 
-LocalHeater::LocalHeater(unsigned int heaterNum, float power) noexcept
-	: Heater(heaterNum), slowSwitch((SlowHeaterSwitch::IsNeeded(power)) ? new SlowHeaterSwitch(power) : nullptr), mode(HeaterMode::off)
+LocalHeater::LocalHeater(unsigned int heaterNum, const MainsLoad& load) noexcept
+	: Heater(heaterNum), slowSwitch((load.NeedsSlowSwitching()) ? new SlowHeaterSwitch(load) : nullptr), mode(HeaterMode::off)
 {
 	LocalHeater::ResetHeater();
 	SetHeater(0.0);							// set up the pin even if the heater is not enabled (for PCCB)
@@ -112,6 +112,12 @@ void LocalHeater::ResetHeater() noexcept
 // Configure the heater port and the sensor number
 GCodeResult LocalHeater::ConfigurePortAndSensor(const char *_ecv_array portName, PwmFrequency freq, unsigned int sn, int ambientSn, const StringRef& reply)
 {
+	if (slowSwitch != nullptr && slowSwitch->IsPeriodTooLong())
+	{
+		reply.copy("The heaters on this mains phase cause too much flicker");
+		return GCodeResult::error;
+	}
+
 	if constexpr (MaxPortsPerHeater == 1)
 	{
 		if (!ports[0].AssignPort(portName, reply, PinUsedBy::heater, PinAccess::pwm))

@@ -575,8 +575,12 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 		}
 
 		const PwmFrequency freq = gb.Seen('Q') ? min<PwmFrequency>(gb.GetPwmFrequency(), MaxHeaterPwmFrequency) : DefaultHeaterPwmFreq;
-		const float power = gb.Seen('W') ? gb.GetLimitedFValue('W', 1.0, SlowHeaterSwitch::MaxPower) : 0.0;
-		if (SlowHeaterSwitch::IsNeeded(power))
+		MainsLoad load;
+		if (gb.Seen('W'))
+		{
+			load.Read(gb);
+		}
+		if (load.NeedsSlowSwitching())
 		{
 			if (gb.Seen('Q'))
 			{
@@ -597,9 +601,9 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 		DeleteObject(heaters[heater]);
 
 #if SUPPORT_CAN_EXPANSION
-		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater, power);
+		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater, load);
 #else
-		Heater * const newHeater = new LocalHeater(heater, power);
+		Heater * const newHeater = new LocalHeater(heater, load);
 #endif
 		const GCodeResult rslt = newHeater->ConfigurePortAndSensor(pinName.c_str(), freq, sensorNumber, ambientSensorNumber, reply);
 		if (Succeeded(rslt))
@@ -622,7 +626,7 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 
 	if (gb.Seen('W'))
 	{
-		reply.copy("Can't change power of existing heater");
+		reply.copy("Can't change mains parameters of existing heater");
 		return GCodeResult::error;
 	}
 

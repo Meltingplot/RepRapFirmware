@@ -45,6 +45,14 @@ void Event::AddEventV(EventType, uint16_t, CanAddress, uint8_t, const char *form
 	char buf[300]; SafeVsnprintf(buf, sizeof(buf), format, vargs); faultText = buf;
 }
 
+// The W parameter of M950
+static MainsLoad W(std::vector<float> values)
+{
+	GCodeBuffer gb; gb.array = values;
+	MainsLoad load; load.Read(gb);
+	return load;
+}
+
 // The bed of the CHX350: first order with dead time, 'M307 H0 R0.25 K0.1:0.000 D3.00 E1.35 S1.00 B0' unless a test changes it
 struct Bed
 {
@@ -79,7 +87,7 @@ struct Rig
 		faultText.clear(); messages.clear(); sensorFails = false; sensorTemperature = 20.0;
 		PwmPort::portValue = 0.0;
 		String<StringLength256> reply;
-		heater = new LocalHeater(0, power);
+		heater = new LocalHeater(0, W({ power }));
 		heater->ConfigurePortAndSensor("out7", 250, 0, -1, reply.GetRef());
 		heater->SetAsBedHeater();
 		M307(1.0);
@@ -325,12 +333,137 @@ TEST(TestPower)
 	for (const auto& c : cases)
 	{
 		String<StringLength256> reply;
-		LocalHeater h(0, c.power);
+		LocalHeater h(0, W({ c.power }));
 		h.ConfigurePortAndSensor("out7", 250, 0, -1, reply.GetRef());
 		h.ReportDetails(reply.GetRef());
 		CHECK((PwmPort::portFrequency == 0) == (c.period != nullptr), "%.0fW: frequency %u", (double)c.power, (unsigned int)PwmPort::portFrequency);
 		CHECK((c.period != nullptr) ? strstr(reply.c_str(), c.period) != nullptr : strstr(reply.c_str(), "period") == nullptr, "%.0fW: %s", (double)c.power, reply.c_str());
 		CHECK((h.SetPwmFrequency(100, reply.GetRef()) == GCodeResult::ok) == (c.period == nullptr), "%.0fW: Q", (double)c.power);
+	}
+}
+
+TEST(TestMainsParameters)
+{
+	const struct { std::vector<float> w; const char *text; } good[] =
+	{
+		{ { 1760, 230, 0.4, 1 }, "phase 1, switching period 67.1s" }, { { 1760, 230, 0.3 }, "phase 1, switching period 26.7s" },
+		{ { 1760, 400, 0.48, 12 }, "phase 12, switching period 5.0s" }, { { 1760, 230, 0.4, 31 }, "phase 13, switching period 67.1s" },
+		{ { 1760, 240, 0.4, 3 }, "phase 3, switching period 51.1s" },
+	};
+	for (const auto& g : good)
+	{
+		String<StringLength256> reply;
+		LocalHeater h(0, W(g.w));
+		CHECK(h.ConfigurePortAndSensor("out7", 250, 0, -1, reply.GetRef()) == GCodeResult::ok, "%s", reply.c_str());
+		h.ReportDetails(reply.GetRef());
+		CHECK(strstr(reply.c_str(), g.text) != nullptr, "wanted %s: %s", g.text, reply.c_str());
+	}
+	const std::vector<float> bad[] = { { -1 }, { 1760, 120 }, { 1760, 500 }, { 1760, 230, 0 }, { 1760, 230, 3 }, { 1760, 230, 0.4, 0 }, { 1760, 230, 0.4, 4 },
+										{ 1760, 230, 0.4, 11 }, { 1760, 230, 0.4, 20 }, { 1760, 230, 0.4, 1.5 }, { 1760, 230, 0.4, -1 }, { 1760, 230, 0.4, 42 }, { 1760, 230, 0.4, 1, 1 } };
+	for (const auto& b : bad)
+	{
+		bool thrown = false;
+		try { (void)W(b); } catch (const GCodeException&) { thrown = true; }
+		CHECK(thrown, "accepted W%.1f... with %zu values", (double)b[0], b.size());
+	}
+	{ String<StringLength256> reply; LocalHeater h(0, W({ 2150 })); CHECK(h.ConfigurePortAndSensor("out7", 250, 0, -1, reply.GetRef()) == GCodeResult::error, "2150W accepted"); }
+}
+
+// A heater with its own bed, for the tests with more than one
+struct Load
+{
+	LocalHeater h;
+	Bed bed;
+	float reading = 20.0, lastOutput = 0.0, sumT = 0.0;
+	uint32_t numT = 0;
+	double edgeFlicker;																// flicker impression time per edge
+	GCodeResult result;
+
+	explicit Load(std::vector<float> w) : h(0, W(w)), edgeFlicker(2.3 * pow(W(w).voltageChange, 3.2))
+	{
+		String<StringLength256> reply;
+		result = h.ConfigurePortAndSensor("out7", 250, 0, -1, reply.GetRef());
+		h.SetAsBedHeater();
+		GCodeBuffer gb; gb.params = {{'R', 0.25}, {'K', 0.1}, {'D', 3.0}, {'E', 1.35}, {'S', 1.0}, {'B', 0}};
+		h.SetOrReportModel(0, gb, reply.GetRef());
+	}
+	bool Tick()																		// returns true if the output changed
+	{
+		sensorTemperature = reading;
+		h.Spin();
+		const float out = PwmPort::portValue;										// Spin has written it
+		bed.Step(out);
+		reading = sensorTemperature; sumT += reading; ++numT;
+		const bool changed = out != lastOutput;
+		lastOutput = out;
+		return changed;
+	}
+	std::string Details() { String<StringLength256> reply; h.ReportDetails(reply.GetRef()); return reply.c_str(); }
+};
+
+// Hold with these heaters, all on one phase. Returns the highest Pst in any 600 seconds.
+static double RunPhase(const char *name, std::vector<Load*> loads, float target)
+{
+	now += 10000000;
+	String<StringLength256> reply;
+	for (Load *l : loads) { l->Tick(); l->h.SetTemperature(target, true); l->h.SetActiveOrStandby(true, reply.GetRef()); }
+	std::deque<std::pair<uint32_t, double>> edges;
+	double worst = 0.0; uint32_t minDistance = 1000000, lastEdge = 0;
+	const uint32_t start = now;
+	while (now - start < 9000000)
+	{
+		now += 250;
+		if (now - start == 1800000) { for (Load *l : loads) { l->sumT = 0.0; l->numT = 0; } }
+		for (Load *l : loads)
+		{
+			if (l->Tick())
+			{
+				if (now - start > 1800000) { minDistance = std::min(minDistance, now - lastEdge); }
+				lastEdge = now;
+				edges.push_back({ now, l->edgeFlicker });
+				while (now - edges.front().first >= 600000) { edges.pop_front(); }
+				double sum = 0.0;
+				for (const auto& e : edges) { sum += e.second; }
+				worst = std::max(worst, pow(sum/600.0, 1/3.2));
+			}
+		}
+	}
+	printf("  %-34s worst Pst %.3f, edges at least %ums apart, mean", name, worst, minDistance);
+	for (Load *l : loads) { const float e = l->sumT/l->numT - target; printf(" %+.2f", (double)e); CHECK(fabsf(e) <= 0.5, "mean"); }
+	printf("\n");
+	CHECK(worst <= 0.61, "Pst %.3f", worst);
+	CHECK(loads.size() == 1 || minDistance >= 1000, "edges %u ms apart", minDistance);
+	CHECK(faultText.empty(), "%s", faultText.c_str());
+	return worst;
+}
+
+TEST(TestPhases)
+{
+	faultText.clear(); sensorFails = false;
+	{	// The same two beds on one phase: without staggering they would switch together
+		Load a({ 880, 230, 0.4, 2 });
+		CHECK(a.Details().find("period 7.3s") != std::string::npos, "%s", a.Details().c_str());
+		{
+			Load b({ 880, 230, 0.4, 2 });
+			CHECK(a.Details().find("period 14.6s") != std::string::npos && b.Details().find("period 14.6s") != std::string::npos, "%s", a.Details().c_str());
+			RunPhase("2 x 880W", { &a, &b }, 85.0);
+		}
+		CHECK(a.Details().find("period 7.3s") != std::string::npos, "after deleting the other: %s", a.Details().c_str());
+		Load c({ 1760, 230, 0.4, 1 });
+		CHECK(a.Details().find("period 7.3s") != std::string::npos && c.Details().find("period 67.1s") != std::string::npos, "other phase: %s", a.Details().c_str());
+	}
+	{ Load a({ 1760 }), b({ 500 }); RunPhase("1760W + 500W", { &a, &b }, 85.0); }
+	{ Load a({ 880 }), b({ 880 }), c({ 880 }); RunPhase("3 x 880W", { &a, &b, &c }, 60.0); }
+	{	// A heater between two phases loads both
+		Load a({ 880, 230, 0.4, 1 }), b({ 880, 230, 0.4, 2 }), c({ 3600, 400, 0.48, 12 });
+		CHECK(a.Details().find("phase 1, switching period 41.7s") != std::string::npos && b.Details().find("phase 2, switching period 41.7s") != std::string::npos
+				&& c.Details().find("phase 12, switching period 41.7s") != std::string::npos, "%s %s %s", a.Details().c_str(), b.Details().c_str(), c.Details().c_str());
+	}
+	{	// Too much for one phase: the second is refused, the first keeps working alone when it has gone
+		Load a({ 1760 });
+		{ Load b({ 1760 }); CHECK(b.result == GCodeResult::error, "accepted"); }
+		{ Load b({ 1760, 230, 0.4, 2 }); CHECK(b.result == GCodeResult::ok, "other phase refused"); }
+		CHECK(a.Details().find("period 67.1s") != std::string::npos, "%s", a.Details().c_str());
 	}
 }
 
@@ -356,7 +489,7 @@ int main(int argc, char **argv)
 		{ "Hold", TestHold }, { "WrongModel", TestWrongModel }, { "OtherPeriods", TestOtherPeriods }, { "FanDisturbance", TestFanDisturbance },
 		{ "SetpointChanges", TestSetpointChanges }, { "Suspend", TestSuspend }, { "SwitchOffIsImmediate", TestSwitchOffIsImmediate },
 		{ "MonitorLimit", TestMonitorLimit }, { "FaultDetection", TestFaultDetection }, { "Tuning", TestTuning }, { "Replies", TestReplies },
-		{ "Power", TestPower }, { "Waiting", TestWaiting },
+		{ "Power", TestPower }, { "MainsParameters", TestMainsParameters }, { "Phases", TestPhases }, { "Waiting", TestWaiting },
 	};
 	for (const auto& t : tests)
 	{
