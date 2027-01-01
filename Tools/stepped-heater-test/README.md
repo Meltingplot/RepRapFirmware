@@ -38,7 +38,9 @@ setpoint next to the `M143` limit; a failed heater mat; `M303`; and heaters on t
 and scipy) simulates the relay and a flickermeter as in IEC 61000-4-15 and prints Pst for every 10 minutes. With 1760W at 230V and 0.4 ohms it is
 0.57 to 0.64, where the pattern of the levels alone gives 0.57. The limits of EN 61000-3-3 are 1 for Pst and 0.65 for Plt (two hours). The
 highest figure is for 110C with the air around the bed at 20C. In a chamber that warms up to 45C or more the bed needs less power, and Plt
-is 0.60 or less; the chamber of the CHX350 reaches about 65C. Half the power on each of two phases halves the figures.
+is 0.60 or less; the chamber of the CHX350 reaches about 65C. These figures are for
+50.01Hz. The pattern moves faster against the mains when the frequency is further from 50Hz: at 50.1Hz Plt is 0.63 in the warm chamber and 0.70 in the
+worst case, which is over the limit. Half the power on each of two phases halves the figures.
 
 Not covered: the output pin itself, the `Tick` ISR that calls `SwitchOff` when the Heat task has stalled, and `Heat.cpp` (parsing of
 `M950`, `M116`). Bed, relay, mains and flickermeter are simulated, so the figures are no proof for a machine.
