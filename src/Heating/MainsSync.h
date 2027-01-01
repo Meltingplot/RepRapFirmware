@@ -31,7 +31,7 @@ private:
 	static constexpr unsigned int WindowsToUnlock = 10;			// more bad windows than good ones
 
 	// The output changes at this phase, 5.5 to 6.5ms after the highest VIN. On the CHX350 the mains cross zero at -0.1 to 2ms, so a zero crossing relay
-	// sees a steady signal there. This time depends on the power supply.
+	// sees a steady signal there. This time depends on the power supply, a Mean Well UHP-500-24.
 	static constexpr uint32_t SwitchPhase = 2362232012;			// 0.55
 
 	int32_t sumCos = 0, sumSin = 0;								// the 100Hz component of VIN in this window

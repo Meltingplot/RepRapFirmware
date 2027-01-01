@@ -30,7 +30,8 @@ Switching off, faults and `Suspend` write the port directly and don't wait for t
 
 This needs 50Hz mains and a zero crossing relay that passes single half waves. The firmware can't check the relay. The heater must be on the main board.
 
-The time between the highest VIN and the zero crossing depends on the power supply, and the firmware can't measure it. On the CHX350 it is -0.1 to 2ms,
+The time between the highest VIN and the zero crossing depends on the power supply, and the firmware can't measure it. On the CHX350, which always
+has a Mean Well UHP-500-24, it is -0.1 to 2ms,
 seen from the tick ISR (2027-01-01, from recordings in which the control signal moved across a zero crossing). `SwitchPhase` is in the middle between two
 of these. With another power supply it could be close to a zero crossing, and then the pattern would be irregular although `M950` says that it follows the mains.
 Power supply and heater must be on the same phase.
