@@ -912,6 +912,21 @@ void Heat::SwitchOffAllLocalFromISR() noexcept
 	}
 }
 
+// Follow the mains and tell the heaters when a half wave starts
+void Heat::Tick(uint16_t vinReading) noexcept
+{
+	if (mainsSync.Tick(vinReading))
+	{
+		for (Heater* h : heaters)
+		{
+			if (h != nullptr)
+			{
+				h->StartHalfWave(mainsSync.GetHalfWave());
+			}
+		}
+	}
+}
+
 // Update the heater feedforward because of a change in the print cooling fan PWM
 void Heat::SetFanFeedForwardPwm(unsigned int heater, float fanPwm) const noexcept
 {

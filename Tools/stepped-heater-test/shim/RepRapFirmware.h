@@ -38,6 +38,7 @@
 #include <Config/Configuration.h>
 
 constexpr float SecondsToMillis = 1000.0;
+constexpr float TwoPi = 3.141592653589793 * 2.0;
 constexpr float MillisToSeconds = 0.001;
 constexpr size_t MaxPortsPerHeater = 3;								// src/Config/Pins_Duet3_MB6HC.h
 constexpr size_t MaxMonitorsPerHeater = 3;

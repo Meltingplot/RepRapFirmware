@@ -70,6 +70,7 @@ public:
 	virtual float GetAveragePWM() const noexcept = 0;						// Return the running average PWM to the heater. Answer is a fraction in [0, 1].
 	virtual GCodeResult ResetFault(const StringRef& reply) noexcept = 0;	// Reset a fault condition - only call this if you know what you are doing
 	virtual void SwitchOff() noexcept;
+	virtual void StartHalfWave(unsigned int halfWave) noexcept { }			// Called from the tick ISR before each half wave of the mains
 	virtual void Spin() noexcept = 0;
 	virtual void Suspend(bool sus) noexcept = 0;							// Suspend the heater to conserve power or while doing Z probing
 	virtual float GetAccumulator() const noexcept = 0;						// Get the inertial term accumulator

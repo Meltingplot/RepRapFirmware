@@ -73,17 +73,30 @@ float LocalHeater::GetAccumulator() const noexcept
 	return iAccumulator;
 }
 
-inline void LocalHeater::SetHeater(float power) const noexcept
+inline void LocalHeater::SetHeater(float power) noexcept
 {
+	if (stepped)
+	{
+		outputStep = lrintf(power * NumPowerSteps);					// do this first, so that the tick ISR can't turn the port on again after we turn it off
+		if (outputStep != 0 && outputStep != NumPowerSteps)
+		{
+			return;													// StartHalfWave writes the ports
+		}
+	}
 	for (auto& port : ports)
 	{
-		if (stepped && power > 0.0 && power < 1.0)
+		port.WriteAnalog(power);
+	}
+}
+
+// Give the heater outputStep of every NumPowerSteps half waves
+void LocalHeater::StartHalfWave(unsigned int halfWave) noexcept
+{
+	if (stepped && outputStep != 0 && outputStep != NumPowerSteps)
+	{
+		for (const auto& port : ports)
 		{
-			port.WriteAnalogMilliHz(power, SteppedPwmMilliHz);
-		}
-		else
-		{
-			port.WriteAnalog(power);
+			port.WriteDigital(halfWave < outputStep);
 		}
 	}
 }
@@ -156,7 +169,7 @@ GCodeResult LocalHeater::SetPwmFrequency(PwmFrequency freq, const StringRef& rep
 {
 	if (stepped)
 	{
-		reply.printf("Heater %u needs a fixed PWM frequency because of its power", GetHeaterNumber());
+		reply.printf("Heater %u has no PWM frequency because of its power", GetHeaterNumber());
 		return GCodeResult::error;
 	}
 
@@ -182,7 +195,16 @@ GCodeResult LocalHeater::ReportDetails(const StringRef& reply) const noexcept
 
 	if (stepped)
 	{
-		reply.catf(" frequency 33.333Hz, power in steps of 1/%u (now %.2f)", NumPowerSteps, (double)lastPwm);
+		reply.catf(" power in steps of 1/%u (now %.2f)", NumPowerSteps, (double)lastPwm);
+		const MainsSync& mainsSync = reprap.GetHeat().GetMainsSync();
+		if (mainsSync.IsLocked())
+		{
+			reply.catf(", following the mains at %.2fHz", (double)mainsSync.GetMainsFrequency());
+		}
+		else
+		{
+			reply.cat(", not following the mains");
+		}
 	}
 	else
 	{
@@ -732,6 +754,11 @@ GCodeResult LocalHeater::StartAutoTune(const StringRef& reply, bool seenA, float
 	{
 		reply.printf("heater %u must be off and cold before auto tuning it", GetHeaterNumber());
 		return GCodeResult::error;
+	}
+
+	if (stepped)
+	{
+		tuningPwm = (float)max<unsigned int>((unsigned int)(tuningPwm * NumPowerSteps), 1)/NumPowerSteps;		// the heater has no other power than this
 	}
 
 	reprap.GetFansManager().SetFansValue(tuningFans, 0.0);

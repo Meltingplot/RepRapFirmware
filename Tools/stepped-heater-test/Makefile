@@ -17,7 +17,7 @@ BASEFLAGS := -std=gnu++20 -fno-rtti -fexceptions -Wall -Wextra -Wno-unused-param
 INC := -Ishim -I$(SRC) -I$(RRFLIBS)/src -I$(CANLIB)/src
 ASANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
 
-SOURCES := stepped_heater_test.cpp $(addprefix $(SRC)/Heating/,LocalHeater.cpp Heater.cpp HeaterMonitor.cpp FOPDT.cpp) \
+SOURCES := stepped_heater_test.cpp $(addprefix $(SRC)/Heating/,LocalHeater.cpp MainsSync.cpp Heater.cpp HeaterMonitor.cpp FOPDT.cpp) \
 	$(CANLIB)/src/HeaterModel.cpp $(RRFLIBS)/src/Math/DeviationAccumulator.cpp \
 	$(addprefix $(RRFLIBS)/src/General/,StringRef.cpp SafeVsnprintf.cpp Strnlen.cpp StringFunctions.cpp SimpleMath.cpp NamedEnum.cpp)
 OBJECTS := $(notdir $(SOURCES:.cpp=.o))

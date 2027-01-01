@@ -663,14 +663,6 @@ void PwmPort::WriteAnalog(float pwm) const noexcept
 	}
 }
 
-void PwmPort::WriteAnalogMilliHz(float pwm, uint32_t milliHz) const noexcept
-{
-	if (IsValid())
-	{
-		AnalogOut::WriteMilliHz(GetPinNoCheck(), ((totalInvert) ? 1.0 - pwm : pwm), milliHz);
-	}
-}
-
 bool PwmPort::SupportsPwm() const noexcept
 {
 	return IsValid() && (((uint8_t)PinTable[logicalPin].GetCapability() & (uint8_t)PinCapability::pwm) != 0);

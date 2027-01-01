@@ -1,7 +1,8 @@
 // Host test of the stepped power of a mains heater (M950 H C W), see README.md. Every scenario runs the real LocalHeater::Spin once per 250ms
-// against a simulated bed and checks that the power is always 0, 1/3, 2/3 or 1 with the right frequency, and that there is no heater fault.
+// against a simulated bed and checks that the power is always 0, 1/3, 2/3 or 1, and that there is no heater fault.
 
 #include <deque>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,7 @@ float fastSqrtf(float f) noexcept { return sqrtf(f); }						// an FPU instructio
 RepRap reprap;
 float PwmPort::portValue = 0.0;
 PwmFrequency PwmPort::portFrequency = 0;
-uint32_t PwmPort::portMilliHz = 0;
+bool PwmPort::pinHigh = false;
 static FILE *trace = nullptr;
 
 static LocalHeater *heater = nullptr;
@@ -76,6 +77,32 @@ struct Bed
 	}
 };
 
+// 50Hz mains, the ripple that the CHX350 has on VIN, and a zero crossing relay. Times are in ms, and Tick is the tick ISR.
+// Measured on 2027-01-01: 6.3 units of 100Hz, 3.5 of 50Hz, noise of 2.5, 1.2 less while the heater is on, zero crossing -0.1 to 2ms after the highest VIN.
+struct Mains
+{
+	double frequency = 50.0, zeroCrossing = 1.0, ripple = 6.3, noise = 2.5, disturbance = 0.0;
+	double phase = 0.3;											// in half waves, 0 at the highest VIN
+	std::mt19937 random { 1 };
+	std::normal_distribution<double> normal { 0.0, 1.0 };
+	bool on = false;											// true if the relay passes this half wave
+	std::vector<bool> halfWaves;								// what the relay has done
+	unsigned int number = 0;
+
+	void Tick(LocalHeater *h)
+	{
+		const double perMs = frequency * 2.0/1000.0;
+		phase += perMs;
+		const double vin = 5788.0 + ripple * cos(phase * M_PI * 2.0) + 3.5 * (ripple/6.3) * cos(phase * M_PI + 1.0) + noise * normal(random) - ((on) ? 1.2 : 0.0) + disturbance;
+		if (reprap.GetHeat().mainsSync.Tick(lrint(vin)) && h != nullptr) { h->StartHalfWave(reprap.GetHeat().mainsSync.GetHalfWave()); }
+		// Does the voltage cross zero before the next tick?
+		const double offset = zeroCrossing * perMs;
+		if (floor(phase + perMs - offset) != floor(phase - offset)) { on = PwmPort::pinHigh; halfWaves.push_back(on); }
+	}
+	void Run(LocalHeater *h, double seconds) { for (int i = 0; i < seconds * 1000; ++i) { Tick(h); } }
+};
+static Mains traceMains;
+
 static int ToLevel(float out) { return (int)lrintf(out * 3); }
 
 // Checks of the output that hold for every heater at all times
@@ -88,7 +115,6 @@ struct OutputCheck
 	{
 		const int newLevel = ToLevel(out);
 		CHECK(out == (float)newLevel/3 && newLevel >= 0 && newLevel <= 3, "output %.3f", (double)out);
-		CHECK(PwmPort::portMilliHz == ((newLevel == 1 || newLevel == 2) ? 33333u : 0u), "level %d at %umHz", newLevel, PwmPort::portMilliHz);
 		numChanges += (newLevel != level);
 		level = newLevel;
 	}
@@ -105,7 +131,7 @@ struct Rig
 	{
 		now += 10000000;
 		faultText.clear(); messages.clear(); sensorFails = false; bed.Start(start);
-		PwmPort::portValue = 0.0; PwmPort::portMilliHz = 0;
+		PwmPort::portValue = 0.0; PwmPort::pinHigh = false;
 		String<StringLength256> reply;
 		heater = new LocalHeater(0, true);
 		heater->ConfigurePortAndSensor("out7", 250, 0, -1, reply.GetRef());
@@ -137,9 +163,18 @@ struct Rig
 	{
 		now += 250;
 		heater->Spin();
-		const float out = PwmPort::portValue;
+		const bool pinHigh = PwmPort::pinHigh;
+		int numOn = 0;
+		for (unsigned int i = 0; i < MainsSync::PatternLength; ++i) { heater->StartHalfWave(i); numOn += PwmPort::pinHigh; }
+		const float out = PwmPort::portValue = (float)numOn/3;
+		PwmPort::pinHigh = pinHigh;
 		check.Check(out);
-		if (trace != nullptr) { fprintf(trace, "%d\n", ToLevel(out)); }
+		if (trace != nullptr)
+		{
+			traceMains.Run(heater, 0.25);
+			for (bool b : traceMains.halfWaves) { fputc((b) ? '1' : '0', trace); }
+			traceMains.halfWaves.clear();
+		}
 		CHECK(expectFault || faultText.empty(), "fault: %s", faultText.c_str());
 		if (!expectFault) { faultText.clear(); }
 		bed.Step(out);
@@ -172,6 +207,8 @@ static void HeatUpAndHold(Rig& r, float target, const char *what, float maxFirst
 }
 
 #define TEST(_name) static void _name()
+
+static std::string Details(const LocalHeater& h) { String<StringLength256> reply; h.ReportDetails(reply.GetRef()); return reply.c_str(); }
 
 TEST(TestHold)
 {
@@ -336,6 +373,7 @@ TEST(TestSwitchOffIsImmediate)
 		case 3: sensorFails = true; r.Run(1.0); CHECK(heater->GetStatus() == HeaterStatus::fault, "no sensor fault"); break;
 		}
 		CHECK(PwmPort::portValue == 0.0, "still on, case %d level %d", how, level);
+		for (unsigned int i = 0; i < 6; ++i) { heater->StartHalfWave(i % 3); CHECK(!PwmPort::pinHigh, "the tick ISR turned it on"); }
 		r.Run(300);
 		CHECK(PwmPort::portValue == 0.0, "came on again, case %d level %d", how, level);
 	}
@@ -375,25 +413,122 @@ TEST(TestFaultDetection)
 	}
 }
 
-TEST(TestTuning)
+// How often the relay left the pattern of three half waves
+static unsigned int CountSlips(const std::vector<bool>& h, size_t from = 0)
 {
-	Rig r(false); String<StringLength256> reply; FansBitmap fans;
-	GCodeBuffer gb; gb.params = {{'S', 80}, {'Y', 3}};
-	CHECK(static_cast<Heater *>(heater)->StartAutoTune(gb, reply.GetRef(), fans) == GCodeResult::ok, "%s", reply.c_str());
-	while (heater->GetStatus() == HeaterStatus::tuning && r.numT < 40000) { r.Tick(); }
-	printf("  tuned after %us: heating rate %.3f, dead time %.2f\n", r.numT/4, (double)heater->GetModel().GetHeatingRate(), (double)heater->GetModel().GetDeadTime());
-	CHECK(fabsf(heater->GetModel().GetHeatingRate() - 0.25) < 0.05, "heating rate");
-	HeatUpAndHold(r, 85.0, "after tuning");
+	unsigned int slips = 0;
+	for (size_t i = from + 3; i < h.size(); ++i) { slips += (h[i] != h[i - 3]); }
+	return slips;
 }
 
-static std::string Details(const LocalHeater& h) { String<StringLength256> reply; h.ReportDetails(reply.GetRef()); return reply.c_str(); }
+static MainsSync& ResetSync() { return reprap.GetHeat().mainsSync = MainsSync(); }
+
+// Run the heater at 1/3 or 2/3
+static void GoToLevel(Rig& r, int level)
+{
+	r.Set((level == 1) ? 60.0 : 100.0); r.Run(1800);
+	for (int i = 0; i < 1000 && ToLevel(PwmPort::portValue) != level; ++i) { r.Tick(); }
+	CHECK(ToLevel(PwmPort::portValue) == level, "not at level %d", level);
+}
+
+TEST(TestMainsPattern)
+{
+	// At any frequency within 1% and any time of the zero crossing that we measured, the relay passes exactly 1 or 2 of 3 half waves once we follow the mains
+	for (int level : { 1, 2 })
+	{
+		Rig r; GoToLevel(r, level);
+		for (double f : { 49.5, 49.75, 49.9, 50.0, 50.01, 50.1, 50.25, 50.5 })
+		{
+			double slowest = 0.0; unsigned int slips = 0, slipsBefore = 0; float worst = 0.0;
+			for (double z : { -0.1, 1.0, 2.0 })
+			{
+				for (double start = 0.05; start < 1.0; start += 0.1)
+				{
+					MainsSync& sync = ResetSync(); Mains m; m.frequency = f; m.zeroCrossing = z; m.phase = start; m.random.seed(level * 1000 + lrint(start * 100));
+					double t = 0.0; while (!sync.IsLocked() && t < 60.0) { m.Run(heater, 0.1); t += 0.1; }
+					slowest = std::max(slowest, t); CHECK(sync.IsLocked(), "not locked at %.2fHz", f);
+					m.Run(heater, 0.1); const size_t n = m.halfWaves.size(); slipsBefore += CountSlips(m.halfWaves);
+					m.Run(heater, 60.0); slips += CountSlips(m.halfWaves, n); worst = std::max(worst, fabsf(sync.GetMainsFrequency() - (float)f));
+				}
+			}
+			if (level == 1) { printf("  %.2fHz: locked after at most %.1fs, then %u slips in 30 minutes, frequency within %.3fHz\n", f, slowest, slips, (double)worst); }
+			CHECK(slips == 0 && slowest < 10.0 && worst < 0.03, "level %d at %.2fHz: %u slips", level, f, slips);
+		}
+	}
+}
+
+TEST(TestMainsChanges)
+{
+	Rig r; GoToLevel(r, 1);
+	// The frequency moves between 49.9 and 50.1Hz within 20s or a minute, by up to 0.03Hz per second
+	for (double period : { 20.0, 60.0 })
+	{
+		MainsSync& sync = ResetSync(); Mains m; m.Run(heater, 20.0); const size_t n = m.halfWaves.size();
+		for (int i = 0; i < 600000; ++i) { m.frequency = 50.0 + 0.1 * sin(i * 0.001 * M_PI * 2.0/period); m.Tick(heater); }
+		printf("  49.9 to 50.1Hz and back every %.0fs: %u slips in 10 minutes\n", period, CountSlips(m.halfWaves, n)); CHECK(sync.IsLocked() && CountSlips(m.halfWaves, n) == 0, "slips");
+	}
+	// Load changes move VIN by 0.25V (60 units) at random times, 1 to 20 times per second
+	for (double rate : { 1.0, 5.0, 20.0, 100.0 })
+	{
+		ResetSync(); Mains m; m.Run(heater, 20.0); const size_t n = m.halfWaves.size(); unsigned int unlocked = 0; std::uniform_real_distribution<double> u(0.0, 1.0);
+		for (int i = 0; i < 1800000; ++i) { if (u(m.random) < rate/1000.0) { m.disturbance = (m.disturbance == 0.0) ? -60.0 : 0.0; } m.Tick(heater); unlocked += !reprap.GetHeat().mainsSync.IsLocked(); }
+		printf("  VIN jumps by 0.25V %.0f times per second: %u slips in 30 minutes, unlocked %.1f%% of the time\n", rate, CountSlips(m.halfWaves, n), unlocked/18000.0);
+		CHECK(CountSlips(m.halfWaves, n) <= ((rate > 50.0) ? 100 : 0), "slips");		// the last case is as bad as noise
+	}
+}
+
+TEST(TestMainsSignalLost)
+{
+	Rig r; GoToLevel(r, 1);
+	// Noise without ripple must not lock: the pattern has 33.333Hz then, as with a timer
+	{
+		MainsSync& sync = ResetSync(); Mains m; m.ripple = 0.0; unsigned int lockedTicks = 0;
+		for (int i = 0; i < 36000000; ++i) { m.Tick(heater); lockedTicks += sync.IsLocked(); }
+		printf("  10 hours of noise: locked for %ums, %u slips at 50Hz\n", lockedTicks, CountSlips(m.halfWaves)); CHECK(lockedTicks == 0 && CountSlips(m.halfWaves) <= 2, "locked to noise");
+	}
+	// The ripple goes away and comes back. The heater keeps its power.
+	{
+		MainsSync& sync = ResetSync(); Mains m; m.frequency = 50.1; m.Run(heater, 20.0); CHECK(sync.IsLocked(), "not locked");
+		m.ripple = 0.0; m.Run(heater, 20.0); CHECK(!sync.IsLocked(), "still locked"); CHECK(Details(*heater).find("not following") != std::string::npos, "details");
+		m.halfWaves.clear(); m.Run(heater, 60.0); size_t on = 0; for (bool b : m.halfWaves) { on += b; } CHECK(labs((long)on * 3 - (long)m.halfWaves.size()) < 60, "power %zu of %zu", on, m.halfWaves.size());
+		m.ripple = 6.3; m.Run(heater, 10.0); CHECK(sync.IsLocked(), "not locked again"); m.halfWaves.clear(); m.Run(heater, 60.0); CHECK(CountSlips(m.halfWaves) == 0, "slips");
+	}
+	// 60Hz mains: never lock
+	{ MainsSync& sync = ResetSync(); Mains m; m.frequency = 60.0; for (int i = 0; i < 3600000; ++i) { m.Tick(heater); CHECK(!sync.IsLocked(), "locked to 60Hz"); if (sync.IsLocked()) { break; } } }
+}
+
+// VIN as recorded on the CHX350 every 1ms for 4.1 seconds while holding 60C at 1/3, see vin-recorded.txt
+TEST(TestRecordedVin)
+{
+	FILE * const f = fopen("vin-recorded.txt", "r"); CHECK(f != nullptr, "no vin-recorded.txt"); if (f == nullptr) { return; }
+	MainsSync sync; int v, n = 0, lockedAt = 0;
+	while (fscanf(f, "%d", &v) == 1) { sync.Tick(v); ++n; if (sync.IsLocked() && lockedAt == 0) { lockedAt = n; } }
+	fclose(f);
+	printf("  locked after %dms of %d, %.3fHz\n", lockedAt, n, (double)sync.GetMainsFrequency());
+	CHECK(lockedAt != 0 && fabsf(sync.GetMainsFrequency() - 50.007) < 0.02, "wrong frequency");
+}
+
+TEST(TestTuning)
+{
+	// With half of the power the heater gets a third, and the model must take that into account
+	for (float pwm : { 1.0f, 0.5f })
+	{
+		Rig r(false); String<StringLength256> reply; FansBitmap fans;
+		GCodeBuffer gb; gb.params = {{'S', 80}, {'Y', 3}, {'P', pwm}};
+		CHECK(static_cast<Heater *>(heater)->StartAutoTune(gb, reply.GetRef(), fans) == GCodeResult::ok, "%s", reply.c_str());
+		while (heater->GetStatus() == HeaterStatus::tuning && r.numT < 40000) { r.Tick(); }
+		printf("  P%.1f: tuned after %us: heating rate %.3f, dead time %.2f\n", (double)pwm, r.numT/4, (double)heater->GetModel().GetHeatingRate(), (double)heater->GetModel().GetDeadTime());
+		CHECK(fabsf(heater->GetModel().GetHeatingRate() - 0.25) < 0.05, "heating rate");
+		if (pwm == 1.0) { HeatUpAndHold(r, 85.0, "after tuning"); }
+	}
+}
 
 TEST(TestReplies)
 {
 	Rig r; r.Set(60.0); r.Run(1800);
 	const std::string details = Details(*heater);
 	printf("  %s\n", details.c_str());
-	CHECK(details.find("frequency 33.333Hz, power in steps of 1/3 (now 0.") != std::string::npos, "%s", details.c_str());
+	CHECK(details.find("out7 power in steps of 1/3 (now 0.") != std::string::npos, "%s", details.c_str());
 	String<StringLength256> reply;
 	CHECK(PwmPort::portFrequency == 0, "the port has a PWM frequency");
 	CHECK(heater->SetPwmFrequency(100, reply.GetRef()) == GCodeResult::error && PwmPort::portFrequency == 0, "Q accepted");
@@ -404,16 +539,17 @@ TEST(TestReplies)
 	CHECK(Details(h).find("steps") == std::string::npos, "%s", Details(h).c_str());
 }
 
-// Write the power level of every 250ms to a file for flicker.py. Without more arguments: an hour each at 60, 80, 90 and 110C in air of 20C.
-// With them: 'target' for 'hours', starting with everything at 'room', while the air around the bed warms up towards 'chamber' with a time constant of one hour.
+// Write what the relay does in every half wave of the mains, 0 or 1, to a file for flicker.py: trace <file> <Hz> <ripple of VIN, 6.3 as measured or 0> ...
+// Without more arguments: an hour each at 60, 80, 90 and 110C in air of 20C. With them: 'target' for 'hours', starting with everything at 'room', while the air around the bed warms up towards 'chamber' with a time constant of one hour.
 static int WriteTrace(int argc, char **argv)
 {
-	const float target = (argc > 3) ? atof(argv[3]) : 0.0, room = (argc > 4) ? atof(argv[4]) : 20.0, chamber = (argc > 5) ? atof(argv[5]) : room, hours = (argc > 6) ? atof(argv[6]) : 4.0;
-	Rig r(true, (argc > 3) ? room : 50.0);
+	traceMains.frequency = atof(argv[3]); traceMains.ripple = atof(argv[4]);
+	const float target = (argc > 5) ? atof(argv[5]) : 0.0, room = (argc > 6) ? atof(argv[6]) : 20.0, chamber = (argc > 7) ? atof(argv[7]) : room, hours = (argc > 8) ? atof(argv[8]) : 4.0;
+	Rig r(true, (argc > 5) ? room : 50.0);
 	r.bed.ambient = room;
 	trace = fopen(argv[2], "w");
 	if (trace == nullptr) { perror(argv[2]); return 1; }
-	if (argc > 3)
+	if (argc > 5)
 	{
 		r.Set(target);
 		for (int i = 0; i < hours * 14400; ++i)
@@ -437,12 +573,13 @@ static int WriteTrace(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-	if (argc >= 3 && strcmp(argv[1], "trace") == 0) { return WriteTrace(argc, argv); }
+	if (argc >= 5 && strcmp(argv[1], "trace") == 0) { return WriteTrace(argc, argv); }
 
 	const struct { const char *name; void (*f)(); } tests[] =
 	{
 		{ "Hold", TestHold }, { "HeatUp", TestHeatUp }, { "WrongModel", TestWrongModel }, { "Stability", TestStability }, { "Disturbance", TestDisturbance }, { "SetpointChanges", TestSetpointChanges }, { "RestlessControl", TestRestlessControl }, { "CoolDown", TestCoolDown },
 		{ "Suspend", TestSuspend }, { "SwitchOffIsImmediate", TestSwitchOffIsImmediate }, { "NoFalseFaults", TestNoFalseFaults }, { "FaultDetection", TestFaultDetection },
+		{ "MainsPattern", TestMainsPattern }, { "MainsChanges", TestMainsChanges }, { "MainsSignalLost", TestMainsSignalLost }, { "RecordedVin", TestRecordedVin },
 		{ "Tuning", TestTuning }, { "Replies", TestReplies },
 	};
 	for (const auto& t : tests)

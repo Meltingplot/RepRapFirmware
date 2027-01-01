@@ -161,7 +161,6 @@ public:
 	void SetFrequency(PwmFrequency freq) noexcept { frequency = freq; }
 	PwmFrequency GetFrequency() const noexcept { return frequency; }
 	void WriteAnalog(float pwm) const noexcept;
-	void WriteAnalogMilliHz(float pwm, uint32_t milliHz) const noexcept;	// write with another frequency than the one that was set, in thousandths of 1Hz
 	bool SupportsPwm() const noexcept;
 
 private:

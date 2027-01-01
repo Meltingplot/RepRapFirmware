@@ -3,6 +3,7 @@
 #include <RepRapFirmware.h>
 #include <TemperatureError.h>
 #include <Heating/HeaterMonitor.h>
+#include <Heating/MainsSync.h>
 
 class FileStore;
 
@@ -22,6 +23,8 @@ public:
 	void SwitchOffAll(bool) noexcept;
 	struct FoundSensor { bool IsNull() const noexcept { return false; } };
 	FoundSensor FindSensor(int) const noexcept { return FoundSensor(); }
+	const MainsSync& GetMainsSync() const noexcept { return mainsSync; }
+	MainsSync mainsSync;
 };
 
 class FansManager { public: void SetFansValue(FansBitmap, float) noexcept { } };

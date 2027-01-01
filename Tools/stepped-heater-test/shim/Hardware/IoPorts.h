@@ -12,13 +12,13 @@ public:
 	void Release() noexcept { valid = false; }
 	bool IsValid() const noexcept { return valid; }
 	void SetFrequency(PwmFrequency f) noexcept { frequency = f; if (valid) { portFrequency = f; } }
-	void WriteAnalog(float pwm) const noexcept { if (valid) { portValue = pwm; portMilliHz = frequency * 1000; } }
-	void WriteAnalogMilliHz(float pwm, uint32_t milliHz) const noexcept { if (valid) { portValue = pwm; portMilliHz = milliHz; } }
+	void WriteAnalog(float pwm) const noexcept { if (valid) { portValue = pwm; pinHigh = (pwm >= 0.5); } }
+	void WriteDigital(bool high) const noexcept { if (valid) { pinHigh = high; } }
 	void AppendPinName(const StringRef& s) const noexcept { s.cat("out7"); }
 	void AppendFrequency(const StringRef& s) const noexcept { s.catf(" frequency %uHz", frequency); }
-	static float portValue;
+	static float portValue;											// the power: the last value from WriteAnalog, or what Rig::Tick finds
+	static bool pinHigh;
 	static PwmFrequency portFrequency;
-	static uint32_t portMilliHz;									// the frequency of the last write
 private:
 	bool valid = false;
 	PwmFrequency frequency = 0;

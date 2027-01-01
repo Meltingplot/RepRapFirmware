@@ -15,6 +15,7 @@
 #include "Heater.h"
 #include "FOPDT.h"
 #include "TemperatureError.h"
+#include "MainsSync.h"
 #include <Hardware/IoPorts.h>
 
 #define CHECK_HEATER_PWM		(0)			// this check has been disabled except on TOOLINDX
@@ -25,10 +26,9 @@ class LocalHeater : public Heater
 {
 	static const size_t NumPreviousTemperatures = 4;						// How many samples we average the temperature derivative over
 
-	// A powerful mains heater is driven in steps of a third of its power, because a zero crossing relay passes whole half waves only. Three half waves of 50Hz mains take
-	// 1/33.333Hz. At other frequencies the pattern moves against the mains, which causes slow changes of the power and so more flicker.
-	static constexpr uint32_t SteppedPwmMilliHz = 33333;
-	static constexpr unsigned int NumPowerSteps = 3;
+	// A powerful mains heater is driven in steps of a third of its power, because a zero crossing relay passes whole half waves only.
+	// MainsSync says when the next half wave starts.
+	static constexpr unsigned int NumPowerSteps = MainsSync::PatternLength;
 	static constexpr unsigned int StepPeriodSamples = 10000/HeatSampleIntervalMillis;	// we use two neighbouring steps in each period
 	static constexpr unsigned int MaxFlickerDebt = 30 * StepPeriodSamples;	// with 12 periods the delays could make the control unstable after heating up
 	static constexpr float SoakTimeConstant = 200.0;			// seconds. The plate of the CHX350 follows the heater mat with 160s, and the exact value is uncritical.
@@ -49,6 +49,7 @@ public:
 	float GetAccumulator() const noexcept override;							// Return the integral accumulator
 	void Suspend(bool sus) noexcept override;								// Suspend the heater to conserve power or while doing Z probing
 	void SetFanFeedForwardPwm(float fanPwmChange) noexcept override;
+	void StartHalfWave(unsigned int halfWave) noexcept override;			// Called from the tick ISR before each half wave of the mains
 	GCodeResult SetDefaultModel(HeaterFunction func) noexcept override;		// set a default model depending on the heater type
 
 #if SUPPORT_CAN_EXPANSION
@@ -77,7 +78,7 @@ protected:
 	void ApplyExtrusionFeedForward(float newExtrusionPwmBoost, float newTempBoost, bool isNonPrintingMove) noexcept override;
 
 private:
-	void SetHeater(float power) const noexcept;					// Power is a fraction in [0,1]
+	void SetHeater(float power) noexcept;						// Power is a fraction in [0,1]
 	TemperatureError ReadTemperature() noexcept;				// Read and store the temperature of this heater
 	void DoTuningStep() noexcept;								// Called on each temperature sample when auto tuning
 	float GetExpectedHeatingRate(float voltage) const noexcept;	// Get the minimum heating rate we expect
@@ -117,6 +118,7 @@ private:
 	float heatingRate, highestHeatingRate;						// The present and the highest heating rate at full power, in C/sec
 	uint8_t lowPowerStep;										// The lower of the two steps that we use in this step period
 	uint8_t powerStep;											// The step that we use now
+	volatile uint8_t outputStep;								// The step that the ports have now, used by the tick ISR
 	bool heatingUp;												// True if the heater is stepped and heats up at full power
 	bool stepHighFirst;											// True if this step period starts with the higher power
 	const bool stepped;											// True if the heater is driven in steps to limit the flicker
