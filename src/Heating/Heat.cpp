@@ -78,6 +78,7 @@ extern "C" [[noreturn]] void HeaterTaskStart(void * pvParameters) noexcept
 
 // Macro to build a standard lambda function that includes the necessary type conversions
 #define OBJECT_MODEL_FUNC(...)					OBJECT_MODEL_FUNC_BODY(Heat, __VA_ARGS__)
+#define OBJECT_MODEL_FUNC_IF(_condition, ...)	OBJECT_MODEL_FUNC_IF_BODY(Heat, _condition, __VA_ARGS__)
 #define OBJECT_MODEL_ARRAY_COUNT(_value)		OBJECT_MODEL_ARRAY_COUNT_BODY(Heat, _value)
 #define OBJECT_MODEL_ARRAY_VALUE(...)			OBJECT_MODEL_ARRAY_VALUE_BODY(Heat, __VA_ARGS__)
 
@@ -144,9 +145,10 @@ constexpr ObjectModelTableEntry Heat::objectModelTable[] =
 	{ "coldExtrudeTemperature",	OBJECT_MODEL_FUNC((self->coldExtrude) ? 0.0f : self->extrusionMinTemp, 1),		ObjectModelEntryFlags::none },
 	{ "coldRetractTemperature", OBJECT_MODEL_FUNC((self->coldExtrude) ? 0.0f : self->retractionMinTemp, 1),		ObjectModelEntryFlags::none },
 	{ "heaters",				OBJECT_MODEL_FUNC_ARRAY(2),														ObjectModelEntryFlags::live },
+	{ "mainsFrequency",			OBJECT_MODEL_FUNC_IF(self->mainsSync.IsLocked(), self->mainsSync.GetMainsFrequency(), 2),	ObjectModelEntryFlags::liveNotPanelDue },
 };
 
-constexpr uint8_t Heat::objectModelTableDescriptor[] = { 1, 7 };
+constexpr uint8_t Heat::objectModelTableDescriptor[] = { 1, 8 };
 
 DEFINE_GET_OBJECT_MODEL_TABLE(Heat)
 
@@ -575,15 +577,16 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 		}
 
 		const PwmFrequency freq = gb.Seen('Q') ? min<PwmFrequency>(gb.GetPwmFrequency(), MaxHeaterPwmFrequency) : DefaultHeaterPwmFreq;
+		const bool stepped = gb.Seen('W') && gb.GetNonNegativeFValue() >= 200.0;	// watts. A smaller mains heater causes little flicker at any frequency (EN 61000-3-3).
 
 		WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);			// we are about to delete an object model object
 		WriteLocker lock(heatersLock);
 		DeleteObject(heaters[heater]);
 
 #if SUPPORT_CAN_EXPANSION
-		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater);
+		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater, stepped);
 #else
-		Heater * const newHeater = new LocalHeater(heater);
+		Heater * const newHeater = new LocalHeater(heater, stepped);
 #endif
 		const GCodeResult rslt = newHeater->ConfigurePortAndSensor(pinName.c_str(), freq, sensorNumber, ambientSensorNumber, reply);
 		if (Succeeded(rslt))
@@ -898,6 +901,25 @@ void Heat::SwitchOffAllLocalFromISR() noexcept
 		   )
 		{
 			h->SwitchOff();
+		}
+	}
+}
+
+// Follow the mains and tell the heaters with stepped power when a half wave starts
+void Heat::Tick(uint16_t vinReading) noexcept
+{
+	if (mainsSync.Tick(vinReading))
+	{
+		for (Heater* h : heaters)
+		{
+			if (h != nullptr
+#if SUPPORT_CAN_EXPANSION
+				&& h->IsLocal()
+#endif
+			   )
+			{
+				static_cast<LocalHeater*>(h)->StartHalfWave(mainsSync.GetHalfWave());
+			}
 		}
 	}
 }

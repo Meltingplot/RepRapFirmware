@@ -15,6 +15,7 @@
 #include "Heater.h"
 #include "FOPDT.h"
 #include "TemperatureError.h"
+#include "MainsSync.h"
 #include <Hardware/IoPorts.h>
 
 #define CHECK_HEATER_PWM		(0)			// this check has been disabled except on TOOLINDX
@@ -25,8 +26,12 @@ class LocalHeater : public Heater
 {
 	static const size_t NumPreviousTemperatures = 4;						// How many samples we average the temperature derivative over
 
+	// A powerful mains heater gets its power in steps, which are patterns of half waves, and uses two neighbouring steps in each period
+	static constexpr unsigned int NumPowerSteps = MainsSync::PatternLength;
+	static constexpr unsigned int StepPeriodSamples = 10000/HeatSampleIntervalMillis;
+
 public:
-	explicit LocalHeater(unsigned int heaterNum) noexcept;
+	explicit LocalHeater(unsigned int heaterNum, bool p_stepped = false) noexcept;
 	~LocalHeater() override;
 
 	GCodeResult ConfigurePortAndSensor(const char *_ecv_array portName, PwmFrequency freq, unsigned int sn, int ambientSn, const StringRef& reply) override;
@@ -41,6 +46,7 @@ public:
 	float GetAccumulator() const noexcept override;							// Return the integral accumulator
 	void Suspend(bool sus) noexcept override;								// Suspend the heater to conserve power or while doing Z probing
 	void SetFanFeedForwardPwm(float fanPwmChange) noexcept override;
+	void StartHalfWave(unsigned int halfWave) noexcept;						// Called from the tick ISR before each half wave of the mains
 	GCodeResult SetDefaultModel(HeaterFunction func) noexcept override;		// set a default model depending on the heater type
 
 #if SUPPORT_CAN_EXPANSION
@@ -69,10 +75,11 @@ protected:
 	void ApplyExtrusionFeedForward(float newExtrusionPwmBoost, float newTempBoost, bool isNonPrintingMove) noexcept override;
 
 private:
-	void SetHeater(float power) const noexcept;					// Power is a fraction in [0,1]
+	void SetHeater(float power) noexcept;						// Power is a fraction in [0,1]
 	TemperatureError ReadTemperature() noexcept;				// Read and store the temperature of this heater
 	void DoTuningStep() noexcept;								// Called on each temperature sample when auto tuning
 	float GetExpectedHeatingRate(float voltage) const noexcept;	// Get the minimum heating rate we expect
+	float GetSteppedPwm(float pwm) noexcept;					// Convert the PID output to steps that change rarely
 	void RaiseHeaterFault(HeaterFaultType type, const char *_ecv_array format, ...) noexcept;
 	void UpdateHeaterMode(float targetTemperature) noexcept;	// Determine and if necessary change the current heater mode
 
@@ -98,6 +105,16 @@ private:
 	uint8_t previousTemperaturesGood;							// Bitmap indicating which previous temperature were good readings
 	HeaterMode mode;											// Current state of the heater
 	uint8_t badTemperatureCount;								// Count of sequential dud readings
+
+	// The following are used only if the power is stepped
+	float stepPwmSum;											// The sum of the PID outputs in this step period
+	float stepPwm;												// The average PWM that we produce in this step period
+	float soakPwm;												// The additional PWM that the bed plate takes until it is as warm as the heater
+	float highestHeatingRate;									// The highest heating rate at full power since the heater was switched on
+	unsigned int stepSamples;									// How many samples of this step period have gone
+	bool stepHighFirst;											// True if this step period starts with the higher step
+	const bool stepped;											// True if the power is stepped
+	volatile uint8_t outputStep;								// The step that the ports have now, used by the tick ISR
 
 	static_assert(sizeof(previousTemperaturesGood) * 8 >= NumPreviousTemperatures, "too few bits in previousTemperaturesGood");
 };

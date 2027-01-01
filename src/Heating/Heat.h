@@ -30,6 +30,7 @@ Licence: GPL
 #include "Heater.h"
 #include "HeaterCollection.h"
 #include "TemperatureError.h"
+#include "MainsSync.h"
 #include <RTOSIface/RTOSIface.h>
 
 class TemperatureSensor;
@@ -82,6 +83,7 @@ public:
 
 	void SwitchOffAll(bool includingChamberAndBed) noexcept;			// Turn all heaters off. Not safe to call from an ISR.
 	void SwitchOffAllLocalFromISR() noexcept;							// Turn off all local heaters. Safe to call from an ISR.
+	void Tick(uint16_t vinReading) noexcept;							// Called from the tick ISR every millisecond
 	void SuspendHeaters(bool sus) noexcept;								// Suspend the heaters to conserve power or while probing
 	GCodeResult ResetFault(int heater, const StringRef& reply) noexcept;	// Reset a heater fault for a specific heater or all heaters
 
@@ -185,6 +187,7 @@ private:
 
 	static ReadWriteLock heatersLock;
 
+	MainsSync mainsSync;												// Follows the mains for heaters with stepped power
 	std::atomic<uint8_t> sensorCount;
 	TemperatureSensor *_ecv_from _ecv_null volatile sensorsRoot;	// The sensor list
 
