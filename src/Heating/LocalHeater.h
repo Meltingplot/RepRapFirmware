@@ -14,7 +14,6 @@
 
 #include "Heater.h"
 #include "FOPDT.h"
-#include "SteppedHeaterPower.h"
 #include "TemperatureError.h"
 #include <Hardware/IoPorts.h>
 
@@ -26,8 +25,15 @@ class LocalHeater : public Heater
 {
 	static const size_t NumPreviousTemperatures = 4;						// How many samples we average the temperature derivative over
 
+	// A powerful mains heater is driven in steps of a third of its power, because a zero crossing relay passes whole half waves only. Three half waves of 50Hz mains take
+	// 1/33.333Hz. At other frequencies the pattern moves against the mains, which causes slow changes of the power and so more flicker.
+	static constexpr uint32_t SteppedPwmMilliHz = 33333;
+	static constexpr unsigned int NumPowerSteps = 3;
+	static constexpr unsigned int StepPeriodSamples = 10000/HeatSampleIntervalMillis;	// we use two neighbouring steps in each period
+	static constexpr unsigned int MaxFlickerDebt = 12 * StepPeriodSamples;	// simulated heating up and holding never gets to this limit
+
 public:
-	explicit LocalHeater(unsigned int heaterNum, const MainsLoad& load = MainsLoad()) noexcept;	// a heater that causes flicker is controlled in steps instead of using PWM
+	explicit LocalHeater(unsigned int heaterNum, bool p_stepped = false) noexcept;
 	~LocalHeater() override;
 
 	GCodeResult ConfigurePortAndSensor(const char *_ecv_array portName, PwmFrequency freq, unsigned int sn, int ambientSn, const StringRef& reply) override;
@@ -74,11 +80,11 @@ private:
 	TemperatureError ReadTemperature() noexcept;				// Read and store the temperature of this heater
 	void DoTuningStep() noexcept;								// Called on each temperature sample when auto tuning
 	float GetExpectedHeatingRate(float voltage) const noexcept;	// Get the minimum heating rate we expect
+	float GetSteppedPwm(float pwm) noexcept;					// Convert the PID output to steps that change rarely
 	void RaiseHeaterFault(HeaterFaultType type, const char *_ecv_array format, ...) noexcept;
 	void UpdateHeaterMode(float targetTemperature) noexcept;	// Determine and if necessary change the current heater mode
 
 	PwmPort ports[MaxPortsPerHeater];							// The port(s) that drive the heater
-	SteppedHeaterPower *_ecv_null const steppedPower;			// Not null if the heater is controlled in steps instead of using PWM
 	float temperature;											// The current temperature
 	float ambientTemperature;									// the temperature of the ambient sensor
 	float previousTemperatures[NumPreviousTemperatures]; 		// The temperatures of the previous NumDerivativeSamples measurements, used for calculating the derivative
@@ -86,6 +92,10 @@ private:
 	float iAccumulator;											// The integral LocalHeater component
 	float lastPwm;												// The last PWM value set for this heater
 	float averagePWM;											// The running average of the PWM, after scaling.
+	float stepPwmSum;											// The sum of the PID outputs in this step period
+	float stepPwm;												// The PWM that we produce in this step period on average
+	unsigned int stepSamples;									// How many samples of this step period have gone
+	unsigned int stepHighSamples;								// How many samples of this step period have the higher power
 	float lastTemperatureValue;									// the last temperature we recorded while heating up
 	float lastExtrusionTemperatureBoost;						// the value of the feedforward temperature boost in the previous PID controller iteration
 	uint32_t lastTemperatureMillis;								// when we recorded the last temperature
@@ -100,6 +110,11 @@ private:
 	uint8_t previousTemperaturesGood;							// Bitmap indicating which previous temperature were good readings
 	HeaterMode mode;											// Current state of the heater
 	uint8_t badTemperatureCount;								// Count of sequential dud readings
+	unsigned int flickerDebt;									// The time in samples that the recent changes of power need to be within the limit for flicker
+	uint8_t lowPowerStep;										// The lower of the two steps that we use in this step period
+	uint8_t powerStep;											// The step that we use now
+	bool stepHighFirst;											// True if this step period starts with the higher power
+	const bool stepped;											// True if the heater is driven in steps to limit the flicker
 
 	static_assert(sizeof(previousTemperaturesGood) * 8 >= NumPreviousTemperatures, "too few bits in previousTemperaturesGood");
 };

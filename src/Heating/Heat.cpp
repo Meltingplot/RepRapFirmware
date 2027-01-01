@@ -575,35 +575,25 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 		}
 
 		const PwmFrequency freq = gb.Seen('Q') ? min<PwmFrequency>(gb.GetPwmFrequency(), MaxHeaterPwmFrequency) : DefaultHeaterPwmFreq;
-		MainsLoad load;
-		if (gb.Seen('W'))
-		{
-			load.Read(gb);
-		}
-		if (load.NeedsSteps())
-		{
-			if (gb.Seen('Q'))
-			{
-				reply.copy("A heater of this power is controlled in steps, so it can't have a PWM frequency");
-				return GCodeResult::error;
-			}
+
+		constexpr float MinSteppedHeaterPower = 200.0;					// watts. Smaller mains heaters cause little flicker at any frequency (EN 61000-3-3 with 0.4 ohms at 230V: Pst 0.55 at most).
+		const bool stepped = gb.Seen('W') && gb.GetNonNegativeFValue() >= MinSteppedHeaterPower;
 #if SUPPORT_CAN_EXPANSION
-			if (board != CanInterface::GetCanAddress())
-			{
-				reply.copy("A heater of this power is controlled in steps, so it must be on the main board");
-				return GCodeResult::error;
-			}
-#endif
+		if (stepped && board != CanInterface::GetCanAddress())
+		{
+			reply.copy("A heater of this power must be on the main board");
+			return GCodeResult::error;
 		}
+#endif
 
 		WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);			// we are about to delete an object model object
 		WriteLocker lock(heatersLock);
 		DeleteObject(heaters[heater]);
 
 #if SUPPORT_CAN_EXPANSION
-		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater, load);
+		Heater * const newHeater = (board != CanInterface::GetCanAddress()) ? (Heater *)new RemoteHeater(heater, board) : new LocalHeater(heater, stepped);
 #else
-		Heater * const newHeater = new LocalHeater(heater, load);
+		Heater * const newHeater = new LocalHeater(heater, stepped);
 #endif
 		const GCodeResult rslt = newHeater->ConfigurePortAndSensor(pinName.c_str(), freq, sensorNumber, ambientSensorNumber, reply);
 		if (Succeeded(rslt))
@@ -621,12 +611,6 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 	if (gb.Seen('T') || gb.Seen('B'))
 	{
 		reply.copy("Can't change sensor number of existing heater");
-		return GCodeResult::error;
-	}
-
-	if (gb.Seen('W'))
-	{
-		reply.copy("Can't change mains parameters of existing heater");
 		return GCodeResult::error;
 	}
 

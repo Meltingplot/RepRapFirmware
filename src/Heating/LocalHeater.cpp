@@ -44,8 +44,7 @@ static bool tuningCycleComplete;
 
 // Member functions and constructors
 
-LocalHeater::LocalHeater(unsigned int heaterNum, const MainsLoad& load) noexcept
-	: Heater(heaterNum), steppedPower((load.NeedsSteps()) ? new SteppedHeaterPower(load) : nullptr), mode(HeaterMode::off)
+LocalHeater::LocalHeater(unsigned int heaterNum, bool p_stepped) noexcept : Heater(heaterNum), mode(HeaterMode::off), stepped(p_stepped)
 {
 	LocalHeater::ResetHeater();
 	SetHeater(0.0);							// set up the pin even if the heater is not enabled (for PCCB)
@@ -62,7 +61,6 @@ LocalHeater::~LocalHeater() noexcept
 	{
 		port.Release();
 	}
-	delete steppedPower;
 }
 
 float LocalHeater::GetTemperature() const noexcept
@@ -72,25 +70,21 @@ float LocalHeater::GetTemperature() const noexcept
 
 float LocalHeater::GetAccumulator() const noexcept
 {
-	return (steppedPower != nullptr) ? steppedPower->GetIntegral() : iAccumulator;
+	return iAccumulator;
 }
 
 inline void LocalHeater::SetHeater(float power) const noexcept
 {
 	for (auto& port : ports)
 	{
-		if (steppedPower != nullptr && power > 0.0 && power < 1.0)
+		if (stepped && power > 0.0 && power < 1.0)
 		{
-			port.WriteAnalogMilliHz(power, SteppedHeaterPower::PatternMilliHz);
+			port.WriteAnalogMilliHz(power, SteppedPwmMilliHz);
 		}
 		else
 		{
 			port.WriteAnalog(power);
 		}
-	}
-	if (steppedPower != nullptr)
-	{
-		steppedPower->SetOutput(power);
 	}
 }
 
@@ -104,6 +98,11 @@ void LocalHeater::ResetHeater() noexcept
 	iAccumulator = 0.0;
 	badTemperatureCount = 0;
 	averagePWM = lastPwm = 0.0;
+	stepPwmSum = stepPwm = 0.0;
+	stepSamples = stepHighSamples = 0;
+	flickerDebt = 0;
+	stepHighFirst = false;
+	lowPowerStep = powerStep = 0;
 	heaterExcursionFaultCount = 0;
 #if CHECK_HEATER_PWM
 	heaterPwmFaultCount = 0;
@@ -114,12 +113,6 @@ void LocalHeater::ResetHeater() noexcept
 // Configure the heater port and the sensor number
 GCodeResult LocalHeater::ConfigurePortAndSensor(const char *_ecv_array portName, PwmFrequency freq, unsigned int sn, int ambientSn, const StringRef& reply)
 {
-	if (steppedPower != nullptr && steppedPower->IsFlickerTooHigh())
-	{
-		reply.copy("The heaters on this mains phase cause too much flicker");
-		return GCodeResult::error;
-	}
-
 	if constexpr (MaxPortsPerHeater == 1)
 	{
 		if (!ports[0].AssignPort(portName, reply, PinUsedBy::heater, PinAccess::pwm))
@@ -144,12 +137,7 @@ GCodeResult LocalHeater::ConfigurePortAndSensor(const char *_ecv_array portName,
 
 	for (auto& port : ports)
 	{
-		port.SetFrequency((steppedPower != nullptr) ? 0 : freq);			// at zero frequency the port is a digital output, so full power has no gaps
-		if (steppedPower != nullptr && port.IsValid() && fabsf(port.GetActualFrequencyMilliHz(SteppedHeaterPower::PatternMilliHz) - SteppedHeaterPower::PatternMilliHz * 0.001) > 0.01)
-		{
-			reply.copy("A heater of this power needs a pin that can produce 33.33Hz");
-			return GCodeResult::error;
-		}
+		port.SetFrequency((stepped) ? 0 : freq);			// at zero frequency the port is a digital output, which gives full power without gaps
 	}
 
 	SetSensorNumber(sn);
@@ -164,9 +152,9 @@ GCodeResult LocalHeater::ConfigurePortAndSensor(const char *_ecv_array portName,
 
 GCodeResult LocalHeater::SetPwmFrequency(PwmFrequency freq, const StringRef& reply) noexcept
 {
-	if (steppedPower != nullptr)
+	if (stepped)
 	{
-		reply.printf("Heater %u is controlled in steps because of its power, so it can't have a PWM frequency", GetHeaterNumber());
+		reply.printf("Heater %u needs a fixed PWM frequency because of its power", GetHeaterNumber());
 		return GCodeResult::error;
 	}
 
@@ -190,9 +178,9 @@ GCodeResult LocalHeater::ReportDetails(const StringRef& reply) const noexcept
 		}
 	}
 
-	if (steppedPower != nullptr)
+	if (stepped)
 	{
-		steppedPower->AppendDetails(reply);
+		reply.catf(" frequency 33.333Hz, power in steps of 1/%u (now %.2f)", NumPowerSteps, (double)lastPwm);
 	}
 	else
 	{
@@ -330,13 +318,6 @@ GCodeResult LocalHeater::SetDefaultModel(HeaterFunction func) noexcept
 // This is called when the heater model has been updated. Returns true if successful.
 GCodeResult LocalHeater::UpdateRemoteModel(const StringRef& reply) noexcept
 {
-	if (steppedPower != nullptr && (model.GetMaxPwm() < 1.0 || model.IsInverted()))
-	{
-		SwitchOff();
-		model.Reset();
-		reply.printf("Heater %u disabled: a heater that is controlled in steps can't have a PWM limit or reverse control", GetHeaterNumber());
-		return GCodeResult::error;
-	}
 	return GCodeResult::ok;
 }
 
@@ -404,9 +385,9 @@ void LocalHeater::Spin() noexcept
 			switch (mode)
 			{
 			case HeaterMode::heating:
-				if (steppedPower != nullptr && !steppedPower->IsHeatingUp())
+				if (stepped && lastPwm < 1.0)
 				{
-					timeSetHeating = millis();											// there is no temperature rise to check while the power is limited to what holds the temperature
+					timeSetHeating = millis();								// check the temperature rise at full power only, the gentler PID limits the power long before the target
 				}
 				if (error <= TemperatureCloseEnough)
 				{
@@ -507,27 +488,12 @@ void LocalHeater::Spin() noexcept
 			if (mode <= HeaterMode::suspended)
 			{
 				lastPwm = 0.0;
-				if (steppedPower != nullptr && mode != HeaterMode::suspended)
-				{
-					steppedPower->Stop();
-				}
+				stepPwm = 0.0;									// start a new step period when the heater comes on again
+				flickerDebt = 0;
 			}
 			else if (mode >= HeaterMode::firstTuningMode)
 			{
 				DoTuningStep();
-			}
-			else if (steppedPower != nullptr)
-			{
-				float temperatureLimit = BadErrorTemperature;
-				for (const HeaterMonitor& prot : monitors)
-				{
-					if (prot.GetTrigger() == HeaterMonitorTrigger::TemperatureExceeded && prot.GetSensorNumber() == GetSensorNumber())
-					{
-						temperatureLimit = min<float>(temperatureLimit, prot.GetTemperatureLimit());
-					}
-				}
-				const float expectedPwm = GetModel().EstimateRequiredPwm(targetTemperature - ambientTemperature, lastFanPwm, currentVoltage, lastExtrusionPwmBoost);
-				lastPwm = steppedPower->Control(millis(), temperature, derivative, targetTemperature, temperatureLimit, expectedPwm, GetModel().GetHeatingRate(), GetModel().GetDeadTime());
 			}
 			else
 			{
@@ -536,7 +502,14 @@ void LocalHeater::Spin() noexcept
 				{
 					// Using PID mode. Determine the PID parameters to use.
 					const bool inLoadMode = (mode == HeaterMode::stable) || fabsf(error) < 3.0;		// use standard PID when maintaining temperature
-					const PidParameters& params = GetModel().GetPidParameters(inLoadMode);
+					PidParameters params = GetModel().GetPidParameters(inLoadMode && !stepped);
+					if (stepped)
+					{
+						// The step periods add to the dead time. In simulations with the bed of the CHX350, three periods and the longer integration time gave the least overshoot and ripple.
+						constexpr float stepDeadTime = 3 * StepPeriodSamples * HeatSampleIntervalMillis * MillisToSeconds;
+						params.kP *= GetModel().GetDeadTime()/(GetModel().GetDeadTime() + stepDeadTime);
+						params.recipTi *= 0.6;
+					}
 
 					// If the P and D terms together demand that the heater is full on or full off, disregard the I term
 					const float errorMinusDterm = error - (params.tD * derivative);
@@ -558,9 +531,13 @@ void LocalHeater::Spin() noexcept
 					else
 					{
 						TaskCriticalSectionLocker lock;					// avoid a race with tasks that implement feedforward
-						iAccumulator = constrain<float>
-										(iAccumulator + (error * params.kP * params.recipTi * (HeatSampleIntervalMillis * MillisToSeconds)),
-											0.0, GetModel().GetMaxPwm());
+						// With the low gains of a stepped heater, don't let the I term wind up while the temperature is still on its way to the target
+						if (!stepped || inLoadMode || error * derivative <= 0.0)
+						{
+							iAccumulator = constrain<float>
+											(iAccumulator + (error * params.kP * params.recipTi * (HeatSampleIntervalMillis * MillisToSeconds)),
+												0.0, GetModel().GetMaxPwm());
+						}
 						lastPwm = constrain<float>(pPlusD + iAccumulator, 0.0, GetModel().GetMaxPwm());
 					}
 
@@ -599,6 +576,11 @@ void LocalHeater::Spin() noexcept
 				if (GetModel().IsInverted())
 				{
 					lastPwm = GetModel().GetMaxPwm() - lastPwm;
+				}
+
+				if (stepped)
+				{
+					lastPwm = GetSteppedPwm(lastPwm);
 				}
 			}
 
@@ -670,14 +652,47 @@ GCodeResult LocalHeater::ResetFault(const StringRef& reply) noexcept
 
 float LocalHeater::GetAveragePWM() const noexcept
 {
-	return (steppedPower != nullptr && steppedPower->IsHolding()) ? steppedPower->GetHoldingPwm() : averagePWM;
+	return averagePWM;
+}
+
+// Average the PID output over a step period, then produce that average in the next one with two neighbouring steps and as few changes as possible
+float LocalHeater::GetSteppedPwm(float pwm) noexcept
+{
+	stepPwmSum += pwm;
+	++stepSamples;
+	const bool leavingLimit = (stepPwm >= 1.0 && pwm < 1.0) || (stepPwm <= 0.0 && pwm > 0.0);		// don't wait for the end of the period in these cases
+	if (leavingLimit || stepSamples >= StepPeriodSamples)
+	{
+		stepPwm = (leavingLimit) ? pwm : stepPwmSum/stepSamples;
+		const unsigned int lowStep = min<unsigned int>((unsigned int)(stepPwm * NumPowerSteps), NumPowerSteps - 1);
+		stepHighSamples = lrintf((stepPwm * NumPowerSteps - lowStep) * StepPeriodSamples);
+		stepHighFirst = (powerStep > lowStep);								// start with the present power if we can
+		lowPowerStep = lowStep;
+		stepPwmSum = 0.0;
+		stepSamples = 0;
+	}
+	const bool high = (stepHighFirst) ? stepSamples < stepHighSamples : stepSamples >= StepPeriodSamples - stepHighSamples;
+	const unsigned int newStep = lowPowerStep + ((high) ? 1 : 0);
+	if (flickerDebt != 0)
+	{
+		--flickerDebt;
+	}
+	// Steady control changes the power by one step per period, which is just within the limit for flicker. The flicker increases with the square of the change.
+	// If there were too many changes recently, delay the next increase. Never delay a decrease, because the heater could get too hot.
+	if (newStep < powerStep || (newStep > powerStep && flickerDebt <= MaxFlickerDebt))
+	{
+		const int change = (int)newStep - (int)powerStep;
+		flickerDebt += change * change * StepPeriodSamples;
+		powerStep = newStep;
+	}
+	return (float)powerStep/(float)NumPowerSteps;
 }
 
 // Get a conservative estimate of the expected heating rate at the current temperature and average PWM. The result may be negative.
 float LocalHeater::GetExpectedHeatingRate(float voltage) const noexcept
 {
 	const float temperatureRise = max<float>(temperature - LowAmbientTemperature, 0.0);
-	const float pwm = min<float>(averagePWM, lastPwm);
+	const float pwm = min<float>(GetAveragePWM(), lastPwm);
 	return GetModel().GetExpectedHeatingRate(temperatureRise, 1.0, pwm, voltage, 0.0);
 }
 
@@ -687,12 +702,6 @@ GCodeResult LocalHeater::StartAutoTune(const StringRef& reply, bool seenA, float
 	if (lastPwm > 0.0 || GetAveragePWM() > 0.02)
 	{
 		reply.printf("heater %u must be off and cold before auto tuning it", GetHeaterNumber());
-		return GCodeResult::error;
-	}
-
-	if (steppedPower != nullptr && tuningPwm < 1.0)
-	{
-		reply.printf("heater %u is controlled in steps because of its power, so it can only be tuned at full PWM", GetHeaterNumber());
 		return GCodeResult::error;
 	}
 

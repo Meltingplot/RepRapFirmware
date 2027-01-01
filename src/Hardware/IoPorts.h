@@ -162,7 +162,6 @@ public:
 	PwmFrequency GetFrequency() const noexcept { return frequency; }
 	void WriteAnalog(float pwm) const noexcept;
 	void WriteAnalogMilliHz(float pwm, uint32_t milliHz) const noexcept;	// write with another frequency than the one that was set, in thousandths of 1Hz
-	float GetActualFrequencyMilliHz(uint32_t milliHz) const noexcept;		// get the frequency in Hz that the pin produces when asked for this one
 	bool SupportsPwm() const noexcept;
 
 private:
