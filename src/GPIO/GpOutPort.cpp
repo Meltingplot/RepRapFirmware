@@ -120,6 +120,10 @@ GCodeResult GpOutputPort::Configure(uint32_t gpioNumber, bool isServo, GCodeBuff
 		if (Succeeded(rslt))
 		{
 			port.SetFrequency(freq);			// we need to set the frequency even if it is a remote port because M280 uses it
+			if (seenFreq && rslt == GCodeResult::ok)
+			{
+				rslt = port.CheckFrequency(reply);	// does nothing if it is a remote port
+			}
 			reprap.StateUpdated();
 		}
 #if SUPPORT_CAN_EXPANSION
@@ -153,6 +157,10 @@ GCodeResult GpOutputPort::Configure(uint32_t gpioNumber, bool isServo, GCodeBuff
 		if (Succeeded(rslt))
 		{
 			port.SetFrequency(freq);
+			if (rslt == GCodeResult::ok)
+			{
+				rslt = port.CheckFrequency(reply);	// does nothing if it is a remote port
+			}
 			reprap.StateUpdated();
 		}
 		return rslt;

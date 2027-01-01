@@ -144,7 +144,7 @@ GCodeResult LocalHeater::SetPwmFrequency(PwmFrequency freq, const StringRef& rep
 	{
 		port.SetFrequency(freq);
 	}
-	return GCodeResult::ok;
+	return ports[0].CheckFrequency(reply);
 }
 
 GCodeResult LocalHeater::ReportDetails(const StringRef& reply) const noexcept

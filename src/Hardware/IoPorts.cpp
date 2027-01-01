@@ -646,7 +646,31 @@ void PwmPort::AppendFrequency(const StringRef& str) const noexcept
 	if (IsValid())
 	{
 		str.catf(" frequency %uHz", frequency);
+		float actualFrequency;
+		if (IsFrequencyWrong(actualFrequency))
+		{
+			str.catf(" (actual %.1fHz)", (double)actualFrequency);
+		}
 	}
+}
+
+bool PwmPort::IsFrequencyWrong(float& actualFrequency) const noexcept
+{
+	actualFrequency = (IsValid()) ? AnalogOut::GetActualFrequency(GetPinNoCheck(), frequency) : 0.0;
+	return actualFrequency != 0.0 && fabsf(actualFrequency - (float)frequency) > 0.1 * (float)frequency;		// the timers have coarse steps at high frequencies
+}
+
+GCodeResult PwmPort::CheckFrequency(const StringRef& reply) const noexcept
+{
+	float actualFrequency;
+	if (IsFrequencyWrong(actualFrequency))
+	{
+		reply.lcat("Pin ");
+		AppendPinName(reply);
+		reply.catf(" can't produce %uHz, the PWM frequency is %.1fHz", frequency, (double)actualFrequency);
+		return GCodeResult::warning;
+	}
+	return GCodeResult::ok;
 }
 
 void PwmPort::AppendFullDetails(const StringRef& str) const noexcept

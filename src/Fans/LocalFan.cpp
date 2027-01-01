@@ -64,7 +64,7 @@ GCodeResult LocalFan::SetFanParameters(bool setFreq, PwmFrequency freq, bool set
 		tachoMultiplier = (uint32_t)(StepClockRate * TachoMaxInterruptCount * 60.0/ppr);
 		tachoPulsesPerRev = ppr;
 	}
-	return GCodeResult::ok;
+	return (setFreq) ? port.CheckFrequency(reply) : GCodeResult::ok;
 }
 
 // Set the hardware PWM

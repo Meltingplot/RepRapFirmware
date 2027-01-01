@@ -3485,9 +3485,13 @@ bool GCodes::HandleMcode(GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeEx
 				}
 				if (gb.Seen('F') || gb.Seen('Q'))
 				{
-					platform.SetLaserPwmFrequency(gb.GetPwmFrequency());
+					const GCodeResult freqResult = platform.SetLaserPwmFrequency(gb.GetPwmFrequency(), reply);
+					if (result == GCodeResult::ok)
+					{
+						result = freqResult;
+					}
 				}
-				if (result == GCodeResult::ok)
+				if (Succeeded(result))
 				{
 					if (gb.Seen('S'))
 					{

@@ -4060,9 +4060,10 @@ void Platform::ReleaseLaserPin() noexcept
 	laserPort.Release();
 }
 
-void Platform::SetLaserPwmFrequency(PwmFrequency freq) noexcept
+GCodeResult Platform::SetLaserPwmFrequency(PwmFrequency freq, const StringRef& reply) noexcept
 {
 	laserPort.SetFrequency(freq);
+	return laserPort.CheckFrequency(reply);
 }
 
 #endif

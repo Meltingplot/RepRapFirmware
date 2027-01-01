@@ -48,6 +48,7 @@ Spindle::Spindle() noexcept
 GCodeResult Spindle::Configure(uint32_t spindleNumber, GCodeBuffer& gb, const StringRef& reply) THROWS(GCodeException)
 {
 	bool seen = false;
+	GCodeResult rslt = GCodeResult::ok;
 	if (gb.Seen('C'))
 	{
 		seen = true;
@@ -75,6 +76,7 @@ GCodeResult Spindle::Configure(uint32_t spindleNumber, GCodeBuffer& gb, const St
 		seen = true;
 		frequency = gb.GetPwmFrequency();
 		pwmPort.SetFrequency(frequency);
+		rslt = pwmPort.CheckFrequency(reply);
 	}
 
 	if (gb.Seen('K'))
@@ -124,7 +126,7 @@ GCodeResult Spindle::Configure(uint32_t spindleNumber, GCodeBuffer& gb, const St
 	{
 		state = SpindleState::stopped;
 		reprap.SpindlesUpdated();
-		return GCodeResult::ok;
+		return rslt;
 	}
 
 	// If we get here then we are reporting on a spindle

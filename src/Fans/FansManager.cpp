@@ -151,7 +151,9 @@ GCodeResult FansManager::ConfigureFanPort(GCodeBuffer& gb, const StringRef& repl
 #endif
 		fans[fanNum] = CreateLocalFan(fanNum, pinName.c_str(), newFreq, newPpr, reply);
 		reprap.FansUpdated();
-		return (fans[fanNum] == nullptr) ? GCodeResult::error : GCodeResult::ok;
+		return (fans[fanNum] == nullptr) ? GCodeResult::error
+				: (seenFreq) ? fans[fanNum]->SetFanParameters(true, newFreq, false, newPpr, reply)		// this warns if the pin can't produce the frequency
+					: GCodeResult::ok;
 	}
 
 	const auto fan = FindFan(fanNum);

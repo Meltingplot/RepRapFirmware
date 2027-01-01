@@ -160,10 +160,13 @@ public:
 	void AppendFrequency(const StringRef& str) const noexcept;		// append the frequency if the port is valid
 	void SetFrequency(PwmFrequency freq) noexcept { frequency = freq; }
 	PwmFrequency GetFrequency() const noexcept { return frequency; }
+	GCodeResult CheckFrequency(const StringRef& reply) const noexcept;	// warn if the pin can't produce the frequency that was set
 	void WriteAnalog(float pwm) const noexcept;
 	bool SupportsPwm() const noexcept;
 
 private:
+	bool IsFrequencyWrong(float& actualFrequency) const noexcept;	// return true if the pin produces a noticeably different frequency
+
 	PwmFrequency frequency;
 };
 

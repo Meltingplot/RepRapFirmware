@@ -477,7 +477,7 @@ public:
 	float GetLaserPwm() const noexcept;							// return laser PWM in 0..1
 	bool AssignLaserPin(GCodeBuffer& gb, const StringRef& reply);
 	void ReleaseLaserPin() noexcept;
-	void SetLaserPwmFrequency(PwmFrequency freq) noexcept;
+	GCodeResult SetLaserPwmFrequency(PwmFrequency freq, const StringRef& reply) noexcept;
 #endif
 
 	// Misc

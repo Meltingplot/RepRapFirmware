@@ -574,7 +574,8 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 			(void)gb.TryGetIValue('B', ambientSensorNumber, dummy);
 		}
 
-		const PwmFrequency freq = gb.Seen('Q') ? min<PwmFrequency>(gb.GetPwmFrequency(), MaxHeaterPwmFrequency) : DefaultHeaterPwmFreq;
+		const bool seenFreq = gb.Seen('Q');
+		const PwmFrequency freq = (seenFreq) ? min<PwmFrequency>(gb.GetPwmFrequency(), MaxHeaterPwmFrequency) : DefaultHeaterPwmFreq;
 
 		WriteLocker lifetimeLocker(ObjectModel::lifetimeLock);			// we are about to delete an object model object
 		WriteLocker lock(heatersLock);
@@ -585,10 +586,22 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 #else
 		Heater * const newHeater = new LocalHeater(heater);
 #endif
-		const GCodeResult rslt = newHeater->ConfigurePortAndSensor(pinName.c_str(), freq, sensorNumber, ambientSensorNumber, reply);
+		GCodeResult rslt = newHeater->ConfigurePortAndSensor(pinName.c_str(), freq, sensorNumber, ambientSensorNumber, reply);
 		if (Succeeded(rslt))
 		{
 			heaters[heater] = newHeater;
+#if SUPPORT_CAN_EXPANSION
+			if (seenFreq && board == CanInterface::GetCanAddress())
+#else
+			if (seenFreq)
+#endif
+			{
+				const GCodeResult freqRslt = newHeater->SetPwmFrequency(freq, reply);		// this warns if the pin can't produce the frequency
+				if (rslt == GCodeResult::ok)
+				{
+					rslt = freqRslt;
+				}
+			}
 		}
 		else
 		{
