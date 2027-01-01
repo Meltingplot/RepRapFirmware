@@ -12,11 +12,15 @@ public:
 	void Release() noexcept { valid = false; }
 	bool IsValid() const noexcept { return valid; }
 	void SetFrequency(PwmFrequency f) noexcept { frequency = f; if (valid) { portFrequency = f; } }
-	void WriteAnalog(float pwm) const noexcept { if (valid) { portValue = pwm; } }
+	void WriteAnalog(float pwm) const noexcept { if (valid) { portValue = pwm; portMilliHz = frequency * 1000; } }
+	void WriteAnalogMilliHz(float pwm, uint32_t milliHz) const noexcept { if (valid) { portValue = pwm; portMilliHz = milliHz; } }
+	float GetActualFrequencyMilliHz(uint32_t milliHz) const noexcept { return (slowPin) ? 17.9 : milliHz * 0.001; }
 	void AppendPinName(const StringRef& s) const noexcept { s.cat("out7"); }
 	void AppendFrequency(const StringRef& s) const noexcept { s.catf(" frequency %uHz", frequency); }
 	static float portValue;
 	static PwmFrequency portFrequency;
+	static uint32_t portMilliHz;									// the frequency of the last write
+	static bool slowPin;											// true if the pin can't produce 33.33Hz
 private:
 	bool valid = false;
 	PwmFrequency frequency = 0;

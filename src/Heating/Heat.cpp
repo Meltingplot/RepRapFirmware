@@ -580,17 +580,17 @@ GCodeResult Heat::ConfigureHeater(GCodeBuffer& gb, const StringRef& reply) THROW
 		{
 			load.Read(gb);
 		}
-		if (load.NeedsSlowSwitching())
+		if (load.NeedsSteps())
 		{
 			if (gb.Seen('Q'))
 			{
-				reply.copy("A heater of this power is switched slowly, so it can't have a PWM frequency");
+				reply.copy("A heater of this power is controlled in steps, so it can't have a PWM frequency");
 				return GCodeResult::error;
 			}
 #if SUPPORT_CAN_EXPANSION
 			if (board != CanInterface::GetCanAddress())
 			{
-				reply.copy("A heater of this power is switched slowly, so it must be on the main board");
+				reply.copy("A heater of this power is controlled in steps, so it must be on the main board");
 				return GCodeResult::error;
 			}
 #endif
@@ -686,7 +686,7 @@ bool Heat::HeaterAtSetTemperature(int heater, bool waitWhenCooling, float tolera
 		}
 		if (stat == HeaterStatus::active || stat == HeaterStatus::standby)
 		{
-			const float dt = h->GetMeanTemperature();
+			const float dt = h->GetTemperature();
 			const float target = (stat == HeaterStatus::active) ? h->GetActiveTemperature() : h->GetStandbyTemperature();
 			const bool cooling = h->IsCoolingDevice();
 			return (!cooling && target < TemperatureSoLowDontCare)

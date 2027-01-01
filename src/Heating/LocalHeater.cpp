@@ -45,7 +45,7 @@ static bool tuningCycleComplete;
 // Member functions and constructors
 
 LocalHeater::LocalHeater(unsigned int heaterNum, const MainsLoad& load) noexcept
-	: Heater(heaterNum), slowSwitch((load.NeedsSlowSwitching()) ? new SlowHeaterSwitch(load) : nullptr), mode(HeaterMode::off)
+	: Heater(heaterNum), steppedPower((load.NeedsSteps()) ? new SteppedHeaterPower(load) : nullptr), mode(HeaterMode::off)
 {
 	LocalHeater::ResetHeater();
 	SetHeater(0.0);							// set up the pin even if the heater is not enabled (for PCCB)
@@ -62,7 +62,7 @@ LocalHeater::~LocalHeater() noexcept
 	{
 		port.Release();
 	}
-	delete slowSwitch;
+	delete steppedPower;
 }
 
 float LocalHeater::GetTemperature() const noexcept
@@ -72,23 +72,25 @@ float LocalHeater::GetTemperature() const noexcept
 
 float LocalHeater::GetAccumulator() const noexcept
 {
-	return (slowSwitch != nullptr) ? slowSwitch->GetIntegral() : iAccumulator;
-}
-
-float LocalHeater::GetMeanTemperature() const noexcept
-{
-	return (slowSwitch != nullptr) ? slowSwitch->GetMeanTemperature(temperature) : temperature;
+	return (steppedPower != nullptr) ? steppedPower->GetIntegral() : iAccumulator;
 }
 
 inline void LocalHeater::SetHeater(float power) const noexcept
 {
 	for (auto& port : ports)
 	{
-		port.WriteAnalog(power);
+		if (steppedPower != nullptr && power > 0.0 && power < 1.0)
+		{
+			port.WriteAnalogMilliHz(power, SteppedHeaterPower::PatternMilliHz);
+		}
+		else
+		{
+			port.WriteAnalog(power);
+		}
 	}
-	if (slowSwitch != nullptr)
+	if (steppedPower != nullptr)
 	{
-		slowSwitch->SetOutput(power > 0.0);
+		steppedPower->SetOutput(power);
 	}
 }
 
@@ -112,7 +114,7 @@ void LocalHeater::ResetHeater() noexcept
 // Configure the heater port and the sensor number
 GCodeResult LocalHeater::ConfigurePortAndSensor(const char *_ecv_array portName, PwmFrequency freq, unsigned int sn, int ambientSn, const StringRef& reply)
 {
-	if (slowSwitch != nullptr && slowSwitch->IsPeriodTooLong())
+	if (steppedPower != nullptr && steppedPower->IsFlickerTooHigh())
 	{
 		reply.copy("The heaters on this mains phase cause too much flicker");
 		return GCodeResult::error;
@@ -142,7 +144,12 @@ GCodeResult LocalHeater::ConfigurePortAndSensor(const char *_ecv_array portName,
 
 	for (auto& port : ports)
 	{
-		port.SetFrequency((slowSwitch != nullptr) ? 0 : freq);			// at zero frequency the port is a digital output, so there are no timer pulses
+		port.SetFrequency((steppedPower != nullptr) ? 0 : freq);			// at zero frequency the port is a digital output, so full power has no gaps
+		if (steppedPower != nullptr && port.IsValid() && fabsf(port.GetActualFrequencyMilliHz(SteppedHeaterPower::PatternMilliHz) - SteppedHeaterPower::PatternMilliHz * 0.001) > 0.01)
+		{
+			reply.copy("A heater of this power needs a pin that can produce 33.33Hz");
+			return GCodeResult::error;
+		}
 	}
 
 	SetSensorNumber(sn);
@@ -157,9 +164,9 @@ GCodeResult LocalHeater::ConfigurePortAndSensor(const char *_ecv_array portName,
 
 GCodeResult LocalHeater::SetPwmFrequency(PwmFrequency freq, const StringRef& reply) noexcept
 {
-	if (slowSwitch != nullptr)
+	if (steppedPower != nullptr)
 	{
-		reply.printf("Heater %u is switched slowly because of its power, so it can't have a PWM frequency", GetHeaterNumber());
+		reply.printf("Heater %u is controlled in steps because of its power, so it can't have a PWM frequency", GetHeaterNumber());
 		return GCodeResult::error;
 	}
 
@@ -183,9 +190,9 @@ GCodeResult LocalHeater::ReportDetails(const StringRef& reply) const noexcept
 		}
 	}
 
-	if (slowSwitch != nullptr)
+	if (steppedPower != nullptr)
 	{
-		slowSwitch->AppendDetails(reply);
+		steppedPower->AppendDetails(reply);
 	}
 	else
 	{
@@ -323,11 +330,11 @@ GCodeResult LocalHeater::SetDefaultModel(HeaterFunction func) noexcept
 // This is called when the heater model has been updated. Returns true if successful.
 GCodeResult LocalHeater::UpdateRemoteModel(const StringRef& reply) noexcept
 {
-	if (slowSwitch != nullptr && (model.GetMaxPwm() < 1.0 || model.IsInverted()))
+	if (steppedPower != nullptr && (model.GetMaxPwm() < 1.0 || model.IsInverted()))
 	{
 		SwitchOff();
 		model.Reset();
-		reply.printf("Heater %u disabled: a heater that is switched slowly can't have a PWM limit or reverse control", GetHeaterNumber());
+		reply.printf("Heater %u disabled: a heater that is controlled in steps can't have a PWM limit or reverse control", GetHeaterNumber());
 		return GCodeResult::error;
 	}
 	return GCodeResult::ok;
@@ -397,9 +404,9 @@ void LocalHeater::Spin() noexcept
 			switch (mode)
 			{
 			case HeaterMode::heating:
-				if (slowSwitch != nullptr && !slowSwitch->IsOutputOn())
+				if (steppedPower != nullptr && !steppedPower->IsHeatingUp())
 				{
-					timeSetHeating = millis();											// the temperature can't rise yet, so start checking it when the heater comes on
+					timeSetHeating = millis();											// there is no temperature rise to check while the power is limited to what holds the temperature
 				}
 				if (error <= TemperatureCloseEnough)
 				{
@@ -500,16 +507,16 @@ void LocalHeater::Spin() noexcept
 			if (mode <= HeaterMode::suspended)
 			{
 				lastPwm = 0.0;
-				if (slowSwitch != nullptr && mode != HeaterMode::suspended)
+				if (steppedPower != nullptr && mode != HeaterMode::suspended)
 				{
-					slowSwitch->Stop();
+					steppedPower->Stop();
 				}
 			}
 			else if (mode >= HeaterMode::firstTuningMode)
 			{
 				DoTuningStep();
 			}
-			else if (slowSwitch != nullptr)
+			else if (steppedPower != nullptr)
 			{
 				float temperatureLimit = BadErrorTemperature;
 				for (const HeaterMonitor& prot : monitors)
@@ -520,8 +527,7 @@ void LocalHeater::Spin() noexcept
 					}
 				}
 				const float expectedPwm = GetModel().EstimateRequiredPwm(targetTemperature - ambientTemperature, lastFanPwm, currentVoltage, lastExtrusionPwmBoost);
-				lastPwm = (slowSwitch->Control(millis(), temperature, derivative, targetTemperature, temperatureLimit, expectedPwm, GetModel().GetHeatingRate(), GetModel().GetDeadTime()))
-							? 1.0 : 0.0;
+				lastPwm = steppedPower->Control(millis(), temperature, derivative, targetTemperature, temperatureLimit, expectedPwm, GetModel().GetHeatingRate(), GetModel().GetDeadTime());
 			}
 			else
 			{
@@ -664,7 +670,7 @@ GCodeResult LocalHeater::ResetFault(const StringRef& reply) noexcept
 
 float LocalHeater::GetAveragePWM() const noexcept
 {
-	return (slowSwitch != nullptr && slowSwitch->IsHolding()) ? slowSwitch->GetHoldingPwm() : averagePWM;
+	return (steppedPower != nullptr && steppedPower->IsHolding()) ? steppedPower->GetHoldingPwm() : averagePWM;
 }
 
 // Get a conservative estimate of the expected heating rate at the current temperature and average PWM. The result may be negative.
@@ -684,9 +690,9 @@ GCodeResult LocalHeater::StartAutoTune(const StringRef& reply, bool seenA, float
 		return GCodeResult::error;
 	}
 
-	if (slowSwitch != nullptr && tuningPwm < 1.0)
+	if (steppedPower != nullptr && tuningPwm < 1.0)
 	{
-		reply.printf("heater %u is switched slowly because of its power, so it can only be tuned at full PWM", GetHeaterNumber());
+		reply.printf("heater %u is controlled in steps because of its power, so it can only be tuned at full PWM", GetHeaterNumber());
 		return GCodeResult::error;
 	}
 
