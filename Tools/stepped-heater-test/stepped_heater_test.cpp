@@ -483,6 +483,19 @@ TEST(TestMainsSignalLost)
 		m.halfWaves.clear(); m.Run(heater, 60.0); size_t on = 0; for (bool b : m.halfWaves) { on += b; } CHECK(labs((long)on * 3 - (long)m.halfWaves.size()) < 60, "power %zu of %zu", on, m.halfWaves.size());
 		m.ripple = 6.3; m.Run(heater, 10.0); CHECK(sync.IsLocked(), "not locked again"); m.halfWaves.clear(); m.Run(heater, 60.0); CHECK(CountSlips(m.halfWaves) == 0, "slips");
 	}
+	// The frequency is far outside for 10 minutes, also from the start, and comes back at once. Follow the mains again without help.
+	for (double f : { 47.0, 48.0, 48.5, 49.0, 49.1, 49.2, 49.3, 50.7, 50.8, 50.9, 51.0, 51.5, 52.0 })
+	{
+		double slowest = 0.0; unsigned int slips = 0;
+		for (unsigned int seed = 1; seed <= 20; ++seed)
+		{
+			MainsSync& sync = ResetSync(); Mains m; m.frequency = f; m.random.seed(seed); m.phase = seed * 0.05; m.Run(heater, 600.0 + seed * 0.1);
+			m.frequency = 50.0; double t = 0.0; while ((!sync.IsLocked() || fabsf(sync.GetMainsFrequency() - 50.0) > 0.02) && t < 60.0) { m.Run(heater, 0.1); t += 0.1; }
+			slowest = std::max(slowest, t); m.Run(heater, 1.0); m.halfWaves.clear(); m.Run(heater, 60.0); slips += CountSlips(m.halfWaves);
+		}
+		printf("  %.1fHz, then 50Hz: follows the mains again after at most %.1fs, then %u slips in 20 minutes\n", f, slowest, slips);
+		CHECK(slowest < 15.0 && slips == 0, "no recovery");
+	}
 	// 60Hz mains: never lock
 	{ MainsSync& sync = ResetSync(); Mains m; m.frequency = 60.0; for (int i = 0; i < 3600000; ++i) { m.Tick(heater); CHECK(!sync.IsLocked(), "locked to 60Hz"); if (sync.IsLocked()) { break; } } }
 }
@@ -516,7 +529,7 @@ TEST(TestMainsWarning)
 		printf("  %.2fHz: %s%s", c.first, messages.c_str(), (messages.empty()) ? "no warning\n" : "");
 		CHECK((c.second[0] == 0) ? messages.empty() : messages.find(c.second) != std::string::npos && messages.find('\n') == messages.size() - 1, "should be '%s'", c.second);
 	}
-	CHECK(!sync.IsLocked() || fabsf(sync.GetMainsFrequency() - 50.0) < 0.01, "wrong frequency"); ResetSync();
+	CHECK(sync.IsLocked() && fabsf(sync.GetMainsFrequency() - 50.0) < 0.01, "wrong frequency"); ResetSync();
 }
 
 // VIN as recorded on the CHX350 every 1ms for 4.1 seconds while holding 60C at 1/3, see vin-recorded.txt
