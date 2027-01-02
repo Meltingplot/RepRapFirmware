@@ -44,7 +44,7 @@ static bool tuningCycleComplete;
 
 // Member functions and constructors
 
-LocalHeater::LocalHeater(unsigned int heaterNum) noexcept : Heater(heaterNum), mode(HeaterMode::off)
+LocalHeater::LocalHeater(unsigned int heaterNum, bool p_stepped) noexcept : Heater(heaterNum), mode(HeaterMode::off), stepped(p_stepped)
 {
 	LocalHeater::ResetHeater();
 	SetHeater(0.0);							// set up the pin even if the heater is not enabled (for PCCB)
@@ -73,11 +73,31 @@ float LocalHeater::GetAccumulator() const noexcept
 	return iAccumulator;
 }
 
-inline void LocalHeater::SetHeater(float power) const noexcept
+inline void LocalHeater::SetHeater(float power) noexcept
 {
+	if (stepped)
+	{
+		outputStep = lrintf(power * NumPowerSteps);				// do this before we write the ports, so that the tick ISR can't turn them on again
+		if (outputStep != 0 && outputStep != NumPowerSteps)
+		{
+			return;												// StartHalfWave writes the ports
+		}
+	}
 	for (auto& port : ports)
 	{
 		port.WriteAnalog(power);
+	}
+}
+
+// Turn the heater on for outputStep of every NumPowerSteps half waves
+void LocalHeater::StartHalfWave(unsigned int halfWave) noexcept
+{
+	if (stepped && outputStep != 0 && outputStep != NumPowerSteps)
+	{
+		for (const auto& port : ports)
+		{
+			port.WriteDigital(halfWave < outputStep);
+		}
 	}
 }
 
@@ -91,6 +111,9 @@ void LocalHeater::ResetHeater() noexcept
 	iAccumulator = 0.0;
 	badTemperatureCount = 0;
 	averagePWM = lastPwm = 0.0;
+	stepPwmSum = stepPwm = soakPwm = highestHeatingRate = 0.0;
+	stepPeriod = stepSamples = 0;
+	mainsWarningSent = false;
 	heaterExcursionFaultCount = 0;
 #if CHECK_HEATER_PWM
 	heaterPwmFaultCount = 0;
@@ -125,7 +148,7 @@ GCodeResult LocalHeater::ConfigurePortAndSensor(const char *_ecv_array portName,
 
 	for (auto& port : ports)
 	{
-		port.SetFrequency(freq);
+		port.SetFrequency((stepped) ? 0 : freq);			// zero makes it a digital output
 	}
 
 	SetSensorNumber(sn);
@@ -135,6 +158,14 @@ GCodeResult LocalHeater::ConfigurePortAndSensor(const char *_ecv_array portName,
 		reply.printf("Sensor number %u has not been defined", sn);
 		return GCodeResult::warning;
 	}
+#if SAME70
+	// The 16-bit timers run at 150MHz/128, so a pin that uses one can't go below 17.9Hz (see AnalogWriteTc in CoreN2G)
+	if (!stepped && freq < 18 && AppGetPinDescription(ports[0].GetPin())->tc != TcOutput::none)
+	{
+		reply.copy("The PWM frequency of this pin can't be below 18Hz");
+		return GCodeResult::warning;
+	}
+#endif
 	return GCodeResult::ok;
 }
 
@@ -142,7 +173,7 @@ GCodeResult LocalHeater::SetPwmFrequency(PwmFrequency freq, const StringRef& rep
 {
 	for (auto& port : ports)
 	{
-		port.SetFrequency(freq);
+		port.SetFrequency((stepped) ? 0 : freq);			// zero makes it a digital output
 	}
 	return GCodeResult::ok;
 }
@@ -160,7 +191,14 @@ GCodeResult LocalHeater::ReportDetails(const StringRef& reply) const noexcept
 		}
 	}
 
-	ports[0].AppendFrequency(reply);
+	if (stepped)
+	{
+		reply.catf(" power in steps of 1/%u", NumPowerSteps);
+	}
+	else
+	{
+		ports[0].AppendFrequency(reply);
+	}
 
 	if (GetSensorNumber() >= 0)
 	{
@@ -248,7 +286,7 @@ void LocalHeater::UpdateHeaterMode(float targetTemperature) noexcept
 // Switch off the specified heater. If in tuning mode, delete the array used to store tuning temperature readings.
 void LocalHeater::SwitchOff() noexcept
 {
-	lastPwm = 0.0;
+	lastPwm = soakPwm = highestHeatingRate = 0.0;
 	if (GetModel().IsEnabled())
 	{
 		SetHeater(0.0);
@@ -360,6 +398,10 @@ void LocalHeater::Spin() noexcept
 			switch (mode)
 			{
 			case HeaterMode::heating:
+				if (stepped && stepPwm + 0.01 < GetModel().GetMaxPwm())
+				{
+					timeSetHeating = millis();								// check the temperature rise at full power only
+				}
 				if (error <= TemperatureCloseEnough)
 				{
 					mode = HeaterMode::stable;
@@ -458,7 +500,7 @@ void LocalHeater::Spin() noexcept
 			// Calculate the PWM
 			if (mode <= HeaterMode::suspended)
 			{
-				lastPwm = 0.0;
+				lastPwm = stepPwm = 0.0;
 			}
 			else if (mode >= HeaterMode::firstTuningMode)
 			{
@@ -471,12 +513,37 @@ void LocalHeater::Spin() noexcept
 				{
 					// Using PID mode. Determine the PID parameters to use.
 					const bool inLoadMode = (mode == HeaterMode::stable) || fabsf(error) < 3.0;		// use standard PID when maintaining temperature
-					const PidParameters& params = GetModel().GetPidParameters(inLoadMode);
+					PidParameters params = GetModel().GetPidParameters(inLoadMode && !stepped);
 
 					// If the P and D terms together demand that the heater is full on or full off, disregard the I term
 					const float errorMinusDterm = error - (params.tD * derivative);
-					const float pPlusD = params.kP * errorMinusDterm;
+					float pPlusD = params.kP * errorMinusDterm;
 					const float expectedActualPwm = GetModel().EstimateRequiredPwm(temperature - ambientTemperature, lastFanPwm, currentVoltage, lastExtrusionPwmBoost);
+					if (stepped)
+					{
+						constexpr float SampleSeconds = HeatSampleIntervalMillis * MillisToSeconds;
+						constexpr float StepDeadTime = 3 * StepPeriodSamples * SampleSeconds;	// the delay of the step periods, by simulation with the bed of the CHX350
+						constexpr float SoakTimeConstant = 200.0;								// seconds. The plate of the CHX350 follows the heater with 160s.
+						if (!inLoadMode && lastPwm >= 1.0)
+						{
+							// The sensor is at the heater. The colder bed plate takes power from it, so the heating rate at full power has fallen from its highest value.
+							// From that we know the power that holds the temperature now, and how much that is above the expected power.
+							highestHeatingRate = max<float>(highestHeatingRate, derivative);
+							if (highestHeatingRate > 0.0)
+							{
+								soakPwm += (constrain<float>(1.0 - derivative/highestHeatingRate - expectedActualPwm, 0.0, 1.0) - soakPwm) * 0.4;	// the reading is coarse
+							}
+						}
+						else
+						{
+							soakPwm *= 1.0 - SampleSeconds/SoakTimeConstant;
+						}
+						if (inLoadMode)
+						{
+							params.kP *= GetModel().GetDeadTime()/(GetModel().GetDeadTime() + StepDeadTime);
+							pPlusD = params.kP * errorMinusDterm + soakPwm;
+						}
+					}
 					if (pPlusD + expectedActualPwm > GetModel().GetMaxPwm())
 					{
 						lastPwm = GetModel().GetMaxPwm();
@@ -534,6 +601,11 @@ void LocalHeater::Spin() noexcept
 				if (GetModel().IsInverted())
 				{
 					lastPwm = GetModel().GetMaxPwm() - lastPwm;
+				}
+
+				if (stepped)
+				{
+					lastPwm = GetSteppedPwm(lastPwm);
 				}
 			}
 
@@ -606,6 +678,43 @@ GCodeResult LocalHeater::ResetFault(const StringRef& reply) noexcept
 float LocalHeater::GetAveragePWM() const noexcept
 {
 	return averagePWM;
+}
+
+// Average the PID output over a step period, then produce that average in the next one with two neighbouring steps and as few changes as possible
+float LocalHeater::GetSteppedPwm(float pwm) noexcept
+{
+	stepPwmSum += pwm;
+	++stepSamples;
+	const bool startNow = ((stepPwm >= 1.0) != (pwm >= 1.0)) || (stepPwm <= 0.0 && pwm > 0.0);	// don't wait for the end of the period in these cases
+	if (startNow || stepSamples >= stepPeriod)
+	{
+		// The pattern of half waves flickers more when the mains are slower. Make up for that with fewer changes of the power, 5 seconds per Hz.
+		const MainsSync& mainsSync = reprap.GetHeat().GetMainsSync();
+		stepPeriod = StepPeriodSamples;
+		if (mainsSync.IsLocked())
+		{
+			const float deviation = mainsSync.GetMainsFrequency() - 50.0;
+			stepPeriod -= lrintf(deviation * (StepPeriodSamples/2));
+			// EN 50160 allows public mains 0.5Hz. Warn once until the frequency is well within that again.
+			if (fabsf(deviation) < 0.4)
+			{
+				mainsWarningSent = false;
+			}
+			else if (fabsf(deviation) > 0.51 && !mainsWarningSent)
+			{
+				mainsWarningSent = true;
+				reprap.GetPlatform().MessageF(WarningMessage, "Mains frequency %.2fHz is outside 49.5 to 50.5Hz (EN 50160)\n", (double)(deviation + 50.0));
+			}
+		}
+		stepPwm = (startNow) ? pwm : stepPwmSum/stepSamples;
+		stepHighFirst = (outputStep > stepPwm * NumPowerSteps);				// start with the present step if we can
+		stepPwmSum = 0.0;
+		stepSamples = 0;
+	}
+	const unsigned int lowStep = min<unsigned int>((unsigned int)(stepPwm * NumPowerSteps), NumPowerSteps - 1);
+	const unsigned int highSamples = lrintf((stepPwm * NumPowerSteps - lowStep) * stepPeriod);
+	const bool high = (stepHighFirst) ? stepSamples < highSamples : stepSamples >= stepPeriod - highSamples;
+	return (float)(lowStep + ((high) ? 1 : 0))/(float)NumPowerSteps;
 }
 
 // Get a conservative estimate of the expected heating rate at the current temperature and average PWM. The result may be negative.

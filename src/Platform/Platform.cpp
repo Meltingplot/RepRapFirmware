@@ -4537,6 +4537,10 @@ void Platform::Tick() noexcept
 	}
 #endif
 
+#if HAS_VOLTAGE_MONITOR
+	reprap.GetHeat().Tick(currentVin);
+#endif
+
 	// Turn off the buzzer when needed
 	uint32_t locTicks = beepTicksToGo;				// capture volatile variable to reduce code size
 	if (locTicks != 0)
