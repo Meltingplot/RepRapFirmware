@@ -78,10 +78,10 @@ struct Bed
 };
 
 // 50Hz mains, the ripple that the CHX350 has on VIN, and a zero crossing relay. Times are in ms, and Tick is the tick ISR.
-// Measured on 2027-01-01: 6.3 units of 100Hz, 3.5 of 50Hz, noise of 2.5, 1.2 less while the heater is on, zero crossing -0.1 to 2ms after the highest VIN.
+// Measured on 2027-01-01: 6.3 units of 100Hz, 3.5 of 50Hz, noise of 2.5, 2.1 less while the heater is on, zero crossing -0.1 to 2ms after the highest VIN.
 struct Mains
 {
-	double frequency = 50.0, zeroCrossing = 1.0, ripple = 6.3, noise = 2.5, disturbance = 0.0;
+	double frequency = 50.0, zeroCrossing = 1.0, ripple = 6.3, noise = 2.5, load = 2.1, disturbance = 0.0;
 	double phase = 0.3;											// in half waves, 0 at the highest VIN
 	std::mt19937 random { 1 };
 	std::normal_distribution<double> normal { 0.0, 1.0 };
@@ -93,8 +93,9 @@ struct Mains
 	{
 		const double perMs = frequency * 2.0/1000.0;
 		phase += perMs;
-		const double vin = 5788.0 + ripple * cos(phase * M_PI * 2.0) + 3.5 * (ripple/6.3) * cos(phase * M_PI + 1.0) + noise * normal(random) - ((on) ? 1.2 : 0.0) + disturbance;
-		if (reprap.GetHeat().mainsSync.Tick(lrint(vin)) && h != nullptr) { h->StartHalfWave(reprap.GetHeat().mainsSync.GetHalfWave()); }
+		const double vin = 5788.0 + ripple * cos(phase * M_PI * 2.0) + 3.5 * (ripple/6.3) * cos(phase * M_PI + 1.0) + noise * normal(random) - ((on) ? load : 0.0) + disturbance;
+		MainsSync& sync = reprap.GetHeat().mainsSync;
+		if (sync.Tick(lrint(vin)) && h != nullptr) { sync.SetHeaterOn(h->StartHalfWave(sync.GetHalfWave())); }
 		// Does the voltage cross zero before the next tick?
 		const double offset = zeroCrossing * perMs;
 		if (floor(phase + perMs - offset) != floor(phase - offset)) { on = PwmPort::pinHigh; halfWaves.push_back(on); }
@@ -532,6 +533,47 @@ TEST(TestMainsWarning)
 	CHECK(sync.IsLocked() && fabsf(sync.GetMainsFrequency() - 50.0) < 0.01, "wrong frequency"); ResetSync();
 }
 
+// The offset follows the zero crossing at 1/3 and 2/3 of the power, also with a third of the load on VIN. It is unknown without a pattern or a visible load.
+TEST(TestMainsOffset)
+{
+	for (int level : { 1, 2 })
+	{
+		Rig r; GoToLevel(r, level);
+		for (double f : { 49.5, 50.0, 50.5 })
+		{
+			for (double load : { 2.1, 0.7 })
+			{
+				double worst = 0.0;
+				for (double z = -3.0; z <= 5.0; z += 0.5)
+				{
+					MainsSync& sync = ResetSync(); Mains m; m.frequency = f; m.load = load; m.zeroCrossing = z; m.random.seed(level * 100 + lrint(z * 2)); m.Run(heater, 20.0);
+					CHECK(!sync.IsOffsetValid(), "offset after 20s"); m.Run(heater, 30.0);
+					CHECK(sync.IsOffsetValid(), "no offset for %.1fms at level %d, %.1fHz, load %.1f", z, level, f, load); worst = std::max(worst, fabs(sync.GetOffset() - z));
+				}
+				printf("  level %d at %.1fHz, load %.1f: offset within %.2fms\n", level, f, load, worst); CHECK(worst < ((load > 1.0) ? 0.45 : 1.2), "off by %.2fms", worst);
+			}
+		}
+		// No load on VIN for an hour, then the load, then no mains
+		MainsSync& sync = ResetSync(); Mains m; m.load = 0.0;
+		unsigned int valid = 0; for (int i = 0; i < 3600; ++i) { m.Run(heater, 1.0); valid += sync.IsOffsetValid(); }
+		CHECK(valid == 0, "offset of %.2fms from noise", (double)sync.GetOffset());
+		m.load = 2.1; m.Run(heater, 65.0); CHECK(sync.IsOffsetValid(), "no offset"); m.ripple = 0.0; m.Run(heater, 120.0); CHECK(!sync.IsOffsetValid(), "offset without mains");
+	}
+	// Full power has no pattern
+	{ Rig r; MainsSync& sync = ResetSync(); Mains m; r.Set(110.0); r.Run(20); CHECK(ToLevel(PwmPort::portValue) == 3, "not at full power"); m.Run(heater, 120.0); CHECK(sync.IsLocked() && !sync.IsOffsetValid(), "offset at full power"); }
+
+	// One warning if the zero crossing is near the time when the port changes, none for the CHX350
+	for (const auto& c : { std::pair<double, bool>(1.5, false), { 4.0, true }, { -3.2, true } })
+	{
+		Rig r; r.Set(60.0); ResetSync(); Mains m; m.zeroCrossing = c.first; messages.clear();
+		unsigned int valid = 0; for (int i = 0; i < 4 * 1800; ++i) { m.Run(heater, 0.25); r.Tick(); valid += reprap.GetHeat().mainsSync.IsOffsetValid(); }
+		const size_t first = messages.find("Mains offset"); printf("  %.1fms: %s", c.first, (messages.empty()) ? "no warning\n" : messages.c_str());
+		CHECK(c.second || valid > 4 * 1500, "offset for only %us of 1800s while the heater changes between 0 and 1/3", valid/4);		// most windows have no pattern then
+		CHECK((first != std::string::npos) == c.second && (!c.second || messages.find("Mains offset", first + 1) == std::string::npos), "wrong warnings '%s'", messages.c_str());
+	}
+	ResetSync();
+}
+
 // VIN as recorded on the CHX350 every 1ms for 4.1 seconds while holding 60C at 1/3, see vin-recorded.txt
 TEST(TestRecordedVin)
 {
@@ -613,7 +655,7 @@ int main(int argc, char **argv)
 	{
 		{ "Hold", TestHold }, { "HeatUp", TestHeatUp }, { "WrongModel", TestWrongModel }, { "Stability", TestStability }, { "Disturbance", TestDisturbance }, { "SetpointChanges", TestSetpointChanges }, { "CoolDown", TestCoolDown },
 		{ "Suspend", TestSuspend }, { "SwitchOffIsImmediate", TestSwitchOffIsImmediate }, { "NoFalseFaults", TestNoFalseFaults }, { "FaultDetection", TestFaultDetection },
-		{ "MainsPattern", TestMainsPattern }, { "MainsChanges", TestMainsChanges }, { "MainsSignalLost", TestMainsSignalLost }, { "PeriodFollowsMains", TestPeriodFollowsMains }, { "MainsWarning", TestMainsWarning }, { "RecordedVin", TestRecordedVin },
+		{ "MainsPattern", TestMainsPattern }, { "MainsChanges", TestMainsChanges }, { "MainsSignalLost", TestMainsSignalLost }, { "PeriodFollowsMains", TestPeriodFollowsMains }, { "MainsWarning", TestMainsWarning }, { "MainsOffset", TestMainsOffset }, { "RecordedVin", TestRecordedVin },
 		{ "Tuning", TestTuning }, { "Replies", TestReplies },
 	};
 	for (const auto& t : tests)

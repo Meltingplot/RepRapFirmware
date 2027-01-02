@@ -146,9 +146,10 @@ constexpr ObjectModelTableEntry Heat::objectModelTable[] =
 	{ "coldRetractTemperature", OBJECT_MODEL_FUNC((self->coldExtrude) ? 0.0f : self->retractionMinTemp, 1),		ObjectModelEntryFlags::none },
 	{ "heaters",				OBJECT_MODEL_FUNC_ARRAY(2),														ObjectModelEntryFlags::live },
 	{ "mainsFrequency",			OBJECT_MODEL_FUNC_IF(self->mainsSync.IsLocked(), self->mainsSync.GetMainsFrequency(), 2),	ObjectModelEntryFlags::liveNotPanelDue },
+	{ "mainsOffset",			OBJECT_MODEL_FUNC_IF(self->mainsSync.IsOffsetValid(), self->mainsSync.GetOffset(), 2),	ObjectModelEntryFlags::liveNotPanelDue },
 };
 
-constexpr uint8_t Heat::objectModelTableDescriptor[] = { 1, 8 };
+constexpr uint8_t Heat::objectModelTableDescriptor[] = { 1, 9 };
 
 DEFINE_GET_OBJECT_MODEL_TABLE(Heat)
 
@@ -910,6 +911,7 @@ void Heat::Tick(uint16_t vinReading) noexcept
 {
 	if (mainsSync.Tick(vinReading))
 	{
+		bool heaterOn = false;
 		for (Heater* h : heaters)
 		{
 			if (h != nullptr
@@ -918,9 +920,13 @@ void Heat::Tick(uint16_t vinReading) noexcept
 #endif
 			   )
 			{
-				static_cast<LocalHeater*>(h)->StartHalfWave(mainsSync.GetHalfWave());
+				if (static_cast<LocalHeater*>(h)->StartHalfWave(mainsSync.GetHalfWave()))
+				{
+					heaterOn = true;
+				}
 			}
 		}
+		mainsSync.SetHeaterOn(heaterOn);
 	}
 }
 
