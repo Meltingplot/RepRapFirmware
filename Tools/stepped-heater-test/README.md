@@ -17,7 +17,7 @@ another power supply. Power supply and heater must be on the same phase.
 
 `heat.mainsOffset` in the object model monitors this time. At 1/3 and 2/3 the heater loads the mains with the pattern of three half waves, which is visible
 on VIN (about 2 units of the ADC), and its phase tells when the relay starts to pass power. The value is in ms after the highest VIN, a mean over 30 seconds
-at 1/3 or 2/3, and null without a clear pattern on VIN. It includes the delay of the power supply: the recordings of the CHX350 give -0.1 to 0.4ms, where
+at 1/3 or 2/3, and null without a clear pattern on VIN. It includes the delay of the power supply: a CHX350 gives -0.3 to 0.4ms, where
 the zero crossing is at about 1.5ms. Beyond 2.5ms the heater warns once. The value has no effect on the output.
 
 ## The test

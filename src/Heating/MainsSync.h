@@ -36,7 +36,7 @@ private:
 	static constexpr unsigned int WindowsToUnlock = 10;			// more bad windows than good ones
 
 	// The output changes at this phase, 5.5 to 6.5ms after the highest VIN. On the CHX350 the mains cross zero at -0.1 to 2ms, so a zero crossing relay
-	// sees a steady signal there. This time depends on the power supply, a Mean Well UHP-500-24. GetOffset() gives -0.1 to 0.4ms there.
+	// sees a steady signal there. This time depends on the power supply, a Mean Well UHP-500-24. GetOffset() gives -0.3 to 0.4ms there.
 	static constexpr uint32_t SwitchPhase = 2362232012;			// 0.55
 	static constexpr float MeanSwitchTime = 6.5;				// ms after the highest VIN. The mean is 6.0ms, but VIN and the output are only read every 1ms.
 	static constexpr unsigned int OffsetWindows = 100;			// 30 seconds at 1/3 or 2/3 of the power
