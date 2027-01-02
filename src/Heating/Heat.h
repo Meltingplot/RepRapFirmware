@@ -84,6 +84,7 @@ public:
 	void SwitchOffAll(bool includingChamberAndBed) noexcept;			// Turn all heaters off. Not safe to call from an ISR.
 	void SwitchOffAllLocalFromISR() noexcept;							// Turn off all local heaters. Safe to call from an ISR.
 	void Tick(uint16_t vinReading) noexcept;							// Called from the tick ISR every millisecond
+	const MainsSync& GetMainsSync() const noexcept { return mainsSync; }
 	void SuspendHeaters(bool sus) noexcept;								// Suspend the heaters to conserve power or while probing
 	GCodeResult ResetFault(int heater, const StringRef& reply) noexcept;	// Reset a heater fault for a specific heater or all heaters
 

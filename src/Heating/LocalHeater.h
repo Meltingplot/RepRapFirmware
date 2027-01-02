@@ -28,7 +28,7 @@ class LocalHeater : public Heater
 
 	// A powerful mains heater gets its power in steps, which are patterns of half waves, and uses two neighbouring steps in each period
 	static constexpr unsigned int NumPowerSteps = MainsSync::PatternLength;
-	static constexpr unsigned int StepPeriodSamples = 10000/HeatSampleIntervalMillis;
+	static constexpr unsigned int StepPeriodSamples = 10000/HeatSampleIntervalMillis;	// the length of a period at 50Hz mains
 
 public:
 	explicit LocalHeater(unsigned int heaterNum, bool p_stepped = false) noexcept;
@@ -111,8 +111,10 @@ private:
 	float stepPwm;												// The average PWM that we produce in this step period
 	float soakPwm;												// The additional PWM that the bed plate takes until it is as warm as the heater
 	float highestHeatingRate;									// The highest heating rate at full power since the heater was switched on
+	unsigned int stepPeriod;									// The length of this step period in samples
 	unsigned int stepSamples;									// How many samples of this step period have gone
 	bool stepHighFirst;											// True if this step period starts with the higher step
+	bool mainsWarningSent;										// True if we have warned about the present deviation of the mains frequency
 	const bool stepped;											// True if the power is stepped
 	volatile uint8_t outputStep;								// The step that the ports have now, used by the tick ISR
 

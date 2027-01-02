@@ -23,6 +23,7 @@ public:
 	void SwitchOffAll(bool) noexcept;
 	struct FoundSensor { bool IsNull() const noexcept { return false; } };
 	FoundSensor FindSensor(int) const noexcept { return FoundSensor(); }
+	const MainsSync& GetMainsSync() const noexcept { return mainsSync; }
 	MainsSync mainsSync;
 };
 

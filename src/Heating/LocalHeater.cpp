@@ -112,7 +112,8 @@ void LocalHeater::ResetHeater() noexcept
 	badTemperatureCount = 0;
 	averagePWM = lastPwm = 0.0;
 	stepPwmSum = stepPwm = soakPwm = highestHeatingRate = 0.0;
-	stepSamples = 0;
+	stepPeriod = stepSamples = 0;
+	mainsWarningSent = false;
 	heaterExcursionFaultCount = 0;
 #if CHECK_HEATER_PWM
 	heaterPwmFaultCount = 0;
@@ -685,16 +686,34 @@ float LocalHeater::GetSteppedPwm(float pwm) noexcept
 	stepPwmSum += pwm;
 	++stepSamples;
 	const bool startNow = ((stepPwm >= 1.0) != (pwm >= 1.0)) || (stepPwm <= 0.0 && pwm > 0.0);	// don't wait for the end of the period in these cases
-	if (startNow || stepSamples >= StepPeriodSamples)
+	if (startNow || stepSamples >= stepPeriod)
 	{
+		// The pattern of half waves flickers more when the mains are slower. Make up for that with fewer changes of the power, 5 seconds per Hz.
+		const MainsSync& mainsSync = reprap.GetHeat().GetMainsSync();
+		stepPeriod = StepPeriodSamples;
+		if (mainsSync.IsLocked())
+		{
+			const float deviation = mainsSync.GetMainsFrequency() - 50.0;
+			stepPeriod -= lrintf(deviation * (StepPeriodSamples/2));
+			// EN 50160 allows public mains 0.5Hz. Warn once until the frequency is well within that again.
+			if (fabsf(deviation) < 0.4)
+			{
+				mainsWarningSent = false;
+			}
+			else if (fabsf(deviation) > 0.51 && !mainsWarningSent)
+			{
+				mainsWarningSent = true;
+				reprap.GetPlatform().MessageF(WarningMessage, "Mains frequency %.2fHz is outside 49.5 to 50.5Hz (EN 50160)\n", (double)(deviation + 50.0));
+			}
+		}
 		stepPwm = (startNow) ? pwm : stepPwmSum/stepSamples;
 		stepHighFirst = (outputStep > stepPwm * NumPowerSteps);				// start with the present step if we can
 		stepPwmSum = 0.0;
 		stepSamples = 0;
 	}
 	const unsigned int lowStep = min<unsigned int>((unsigned int)(stepPwm * NumPowerSteps), NumPowerSteps - 1);
-	const unsigned int highSamples = lrintf((stepPwm * NumPowerSteps - lowStep) * StepPeriodSamples);
-	const bool high = (stepHighFirst) ? stepSamples < highSamples : stepSamples >= StepPeriodSamples - highSamples;
+	const unsigned int highSamples = lrintf((stepPwm * NumPowerSteps - lowStep) * stepPeriod);
+	const bool high = (stepHighFirst) ? stepSamples < highSamples : stepSamples >= stepPeriod - highSamples;
 	return (float)(lowStep + ((high) ? 1 : 0))/(float)NumPowerSteps;
 }
 

@@ -25,7 +25,7 @@ private:
 
 	static constexpr unsigned int WindowLength = 300;			// ms. Whole cycles of the 100Hz ripple, of 50Hz and of the pattern of the heaters, so they don't disturb each other.
 	static constexpr uint32_t NominalIncrement = 429496730;		// the phase change per millisecond at 50Hz
-	static constexpr int32_t MaxIncrementChange = 4294967;		// 1%
+	static constexpr int32_t MaxIncrementChange = 5153961;		// 1.2%, 49.4 to 50.6Hz. A wider range could make it lock to a wrong frequency.
 	static constexpr int32_t MaxPhaseError = 429496730;			// 1ms. A window without a usable signal has any error up to 5ms.
 	static constexpr unsigned int WindowsToLock = 10;			// 3 seconds. Noise passes with a probability of 1 in 10 million.
 	static constexpr unsigned int WindowsToUnlock = 10;			// more bad windows than good ones

@@ -423,11 +423,11 @@ static void GoToLevel(Rig& r, int level)
 
 TEST(TestMainsPattern)
 {
-	// At any frequency within 1% and any time of the zero crossing that we measured, the relay passes exactly 1 or 2 of 3 half waves once we follow the mains
+	// At any frequency within 1.2% and any time of the zero crossing that we measured, the relay passes exactly 1 or 2 of 3 half waves once we follow the mains
 	for (int level : { 1, 2 })
 	{
 		Rig r; GoToLevel(r, level);
-		for (double f : { 49.5, 49.75, 49.9, 50.0, 50.01, 50.1, 50.25, 50.5 })
+		for (double f : { 49.4, 49.5, 49.75, 49.9, 50.0, 50.01, 50.1, 50.25, 50.5, 50.6 })
 		{
 			double slowest = 0.0; unsigned int slips = 0, slipsBefore = 0; float worst = 0.0;
 			for (double z : { -0.1, 1.0, 2.0 })
@@ -485,6 +485,38 @@ TEST(TestMainsSignalLost)
 	}
 	// 60Hz mains: never lock
 	{ MainsSync& sync = ResetSync(); Mains m; m.frequency = 60.0; for (int i = 0; i < 3600000; ++i) { m.Tick(heater); CHECK(!sync.IsLocked(), "locked to 60Hz"); if (sync.IsLocked()) { break; } } }
+}
+
+// The step period gets longer when the mains are slower, and the control stays stable
+TEST(TestPeriodFollowsMains)
+{
+	for (const auto& c : { std::pair<double, float>(49.5, 12.5), { 49.75, 11.25 }, { 50.0, 10.0 }, { 50.5, 7.5 } })
+	{
+		MainsSync& sync = ResetSync(); Mains m; m.frequency = c.first; m.Run(nullptr, 20.0); CHECK(sync.IsLocked(), "not locked");
+		for (float target : { 60.0f, 110.0f })
+		{
+			Rig r(true, target - 10.0); r.Set(target); r.Run(3600); r.ResetStats();
+			const size_t before = r.check.numChanges; r.Run(3600); const float period = 3600.0/(r.check.numChanges - before);
+			printf("  %.2fHz, %.0fC: a change of the power every %.2fs, %+.2f..%+.2f\n", c.first, (double)target, (double)period, (double)(r.minT - target), (double)(r.maxT - target));
+			CHECK(fabsf(period - c.second) < 0.3, "should be %.2fs", (double)c.second); CHECK(r.minT > target - 1.2 && r.maxT < target + 1.2, "not stable");
+		}
+	}
+	ResetSync();
+}
+
+// One warning each time the mains leave 49.5 to 50.5Hz while the heater is on, as EN 50160 wants them
+TEST(TestMainsWarning)
+{
+	Rig r; r.Set(60.0); MainsSync& sync = ResetSync(); Mains m;
+	for (const auto& c : { std::pair<double, const char *>(50.0, ""), { 49.5, "" }, { 50.5, "" }, { 50.55, "50.55Hz" }, { 50.5, "" }, { 50.55, "" }, { 50.0, "" }, { 49.42, "49.42Hz" }, { 49.3, "" }, { 50.0, "" } })
+	{
+		messages.clear();
+		while (fabs(m.frequency - c.first) > 0.005) { m.frequency += (c.first > m.frequency) ? 0.01 : -0.01; m.Run(nullptr, 1.0); }
+		m.Run(nullptr, 60.0); for (int i = 0; i < 480; ++i) { m.Run(nullptr, 0.25); r.Tick(); }
+		printf("  %.2fHz: %s%s", c.first, messages.c_str(), (messages.empty()) ? "no warning\n" : "");
+		CHECK((c.second[0] == 0) ? messages.empty() : messages.find(c.second) != std::string::npos && messages.find('\n') == messages.size() - 1, "should be '%s'", c.second);
+	}
+	CHECK(!sync.IsLocked() || fabsf(sync.GetMainsFrequency() - 50.0) < 0.01, "wrong frequency"); ResetSync();
 }
 
 // VIN as recorded on the CHX350 every 1ms for 4.1 seconds while holding 60C at 1/3, see vin-recorded.txt
@@ -568,7 +600,7 @@ int main(int argc, char **argv)
 	{
 		{ "Hold", TestHold }, { "HeatUp", TestHeatUp }, { "WrongModel", TestWrongModel }, { "Stability", TestStability }, { "Disturbance", TestDisturbance }, { "SetpointChanges", TestSetpointChanges }, { "CoolDown", TestCoolDown },
 		{ "Suspend", TestSuspend }, { "SwitchOffIsImmediate", TestSwitchOffIsImmediate }, { "NoFalseFaults", TestNoFalseFaults }, { "FaultDetection", TestFaultDetection },
-		{ "MainsPattern", TestMainsPattern }, { "MainsChanges", TestMainsChanges }, { "MainsSignalLost", TestMainsSignalLost }, { "RecordedVin", TestRecordedVin },
+		{ "MainsPattern", TestMainsPattern }, { "MainsChanges", TestMainsChanges }, { "MainsSignalLost", TestMainsSignalLost }, { "PeriodFollowsMains", TestPeriodFollowsMains }, { "MainsWarning", TestMainsWarning }, { "RecordedVin", TestRecordedVin },
 		{ "Tuning", TestTuning }, { "Replies", TestReplies },
 	};
 	for (const auto& t : tests)
