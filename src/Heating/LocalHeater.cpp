@@ -90,7 +90,7 @@ inline void LocalHeater::SetHeater(float power) noexcept
 }
 
 // Turn the heater on for outputStep of every NumPowerSteps half waves
-void LocalHeater::StartHalfWave(unsigned int halfWave) noexcept
+bool LocalHeater::StartHalfWave(unsigned int halfWave) noexcept
 {
 	if (stepped && outputStep != 0 && outputStep != NumPowerSteps)
 	{
@@ -99,6 +99,7 @@ void LocalHeater::StartHalfWave(unsigned int halfWave) noexcept
 			port.WriteDigital(halfWave < outputStep);
 		}
 	}
+	return stepped && halfWave < outputStep;
 }
 
 void LocalHeater::ResetHeater() noexcept
@@ -704,6 +705,12 @@ float LocalHeater::GetSteppedPwm(float pwm) noexcept
 			{
 				mainsWarningSent = true;
 				reprap.GetPlatform().MessageF(WarningMessage, "Mains frequency %.2fHz is outside 49.5 to 50.5Hz (EN 50160)\n", (double)(deviation + 50.0));
+			}
+			if (mainsSync.IsOffsetValid() && !offsetWarningSent && fabsf(mainsSync.GetOffset()) > MainsSync::MaxOffset)
+			{
+				offsetWarningSent = true;
+				reprap.GetPlatform().MessageF(WarningMessage, "Mains offset of heater %u is %.1fms, limit %.1fms. The relay may pass too many or too few half waves\n",
+												GetHeaterNumber(), (double)mainsSync.GetOffset(), (double)MainsSync::MaxOffset);
 			}
 		}
 		stepPwm = (startNow) ? pwm : stepPwmSum/stepSamples;

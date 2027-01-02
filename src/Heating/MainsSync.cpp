@@ -10,15 +10,27 @@ bool MainsSync::Tick(uint16_t vinReading) noexcept
 	// 64 * cos and sin for 100Hz. They add up to zero, so the mean of VIN has no effect.
 	static constexpr int8_t Cosine[10] = { 64, 52, 20, -20, -52, -64, -52, -20, 20, 52 };
 	static constexpr int8_t Sine[10] = { 0, 38, 61, 61, 38, 0, -38, -61, -61, -38 };
+	// The same for 33.333Hz
+	static constexpr int8_t PatternCosine[30] = { 64, 63, 58, 52, 43, 32, 20, 7, -7, -20, -32, -43, -52, -58, -63, -64, -63, -58, -52, -43, -32, -20, -7, 7, 20, 32, 43, 52, 58, 63 };
+	static constexpr int8_t PatternSine[30] = { 0, 13, 26, 38, 48, 55, 61, 64, 64, 61, 55, 48, 38, 26, 13, 0, -13, -26, -38, -48, -55, -61, -64, -64, -61, -55, -48, -38, -26, -13 };
 
 	ripplePhase += increment;
 	sumCos += (int32_t)vinReading * Cosine[windowPos % 10];
 	sumSin += (int32_t)vinReading * Sine[windowPos % 10];
+	const int32_t patternCosine = PatternCosine[windowPos % 30], patternSine = PatternSine[windowPos % 30];
+	vinCos += (int32_t)vinReading * patternCosine;
+	vinSin += (int32_t)vinReading * patternSine;
+	if (heaterOn)
+	{
+		heaterCos += patternCosine;
+		heaterSin += patternSine;
+	}
 	++windowPos;
 	if (windowPos == WindowLength)
 	{
 		EndWindow();
-		sumCos = sumSin = 0;
+		MeasureOffset();
+		sumCos = sumSin = vinCos = vinSin = heaterCos = heaterSin = 0;
 		windowPos = 0;
 	}
 
@@ -74,6 +86,39 @@ void MainsSync::EndWindow() noexcept
 		}
 	}
 	increment = constrain<uint32_t>(increment, NominalIncrement - MaxIncrementChange, NominalIncrement + MaxIncrementChange);
+}
+
+// Compare the pattern that the heaters leave on VIN with the one that we give them. This only tells the time, it has no effect on the output.
+void MainsSync::MeasureOffset() noexcept
+{
+	if (!locked)
+	{
+		offsetValid = false;
+		loadCos = loadSin = loadPower = 0.0;
+		loadWindows = 0;
+		return;
+	}
+
+	const float hc = heaterCos, hs = heaterSin;
+	if (hc * hc + hs * hs < 6.0e6)
+	{
+		return;													// no pattern in most of this window. A pattern in all of it gives 2.8e7.
+	}
+
+	// VIN falls when the heaters take power. The angle of this product is how much later that happens than we switched them on.
+	const float c = -(vinCos * hc + vinSin * hs), s = vinCos * hs - vinSin * hc;
+	loadCos += c;
+	loadSin += s;
+	loadPower += c * c + s * s;
+	++loadWindows;
+	if (loadWindows == OffsetWindows)
+	{
+		// Noise gives a different angle in each window, then the sum is much smaller than the single products let expect
+		offsetValid = (loadCos * loadCos + loadSin * loadSin > loadPower * (0.5 * OffsetWindows));
+		offset = atan2f(loadSin, loadCos) * (30.0/TwoPi) + MeanSwitchTime - 10.0;
+		loadCos = loadSin = loadPower = 0.0;
+		loadWindows = 0;
+	}
 }
 
 float MainsSync::GetMainsFrequency() const noexcept

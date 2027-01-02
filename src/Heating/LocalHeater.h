@@ -46,7 +46,7 @@ public:
 	float GetAccumulator() const noexcept override;							// Return the integral accumulator
 	void Suspend(bool sus) noexcept override;								// Suspend the heater to conserve power or while doing Z probing
 	void SetFanFeedForwardPwm(float fanPwmChange) noexcept override;
-	void StartHalfWave(unsigned int halfWave) noexcept;						// Called from the tick ISR before each half wave of the mains
+	bool StartHalfWave(unsigned int halfWave) noexcept;						// Called from the tick ISR before each half wave of the mains, returns true if the heater is on in it and its power is stepped
 	GCodeResult SetDefaultModel(HeaterFunction func) noexcept override;		// set a default model depending on the heater type
 
 #if SUPPORT_CAN_EXPANSION
@@ -115,6 +115,7 @@ private:
 	unsigned int stepSamples;									// How many samples of this step period have gone
 	bool stepHighFirst;											// True if this step period starts with the higher step
 	bool mainsWarningSent;										// True if we have warned about the present deviation of the mains frequency
+	bool offsetWarningSent = false;								// True if we have warned about the offset of the mains
 	const bool stepped;											// True if the power is stepped
 	volatile uint8_t outputStep;								// The step that the ports have now, used by the tick ISR
 
